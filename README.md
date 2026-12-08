@@ -136,6 +136,16 @@ The engine is a **pure, synchronous TypeScript function** with all numbers in on
 - **Modes:** Car, Bike, Paidal (walking), each with allowed roads and speeds.
 - **Goals:** Time save (fastest) or Petrol save (shorter, calmer).
 
+## Segments
+
+Highways and arterial roads are divided into stable, directed segments along the routing graph. Each segment has a stable ID for future traffic data. To rebuild using the checked-in graph and road data (no network access):
+
+```bash
+npm run build-segments
+```
+
+The builder writes `public/data/segments.json`. Add `?debug=segments` to the app URL to view segment boundaries and details.
+
 ## Cameras and government use
 
 ![Cameras](docs/images/diagram_gov.png)

@@ -9,3 +9,17 @@ export interface Prediction { roadId: string; nowScore: number; nowLevel: RushLe
 export interface RouteResult { roadIds: string[]; path: Pt[]; distanceKm: number; minutes: number;
   jamChance: number; minutesSaved: number; }
 export interface CameraFeed { id: string; name: string; roadId: string; position: Pt; videoSrc: string; }
+export interface Segment {
+  id: string;
+  roadId: string;
+  roadName: string;
+  dir: 'A' | 'B';
+  type: Exclude<RoadType, 'local'>;
+  lengthM: number;
+  from: Pt;
+  to: Pt;
+  fromLatLon: [number, number];
+  toLatLon: [number, number];
+  heading: number;
+  edgeIds: number[];
+}
