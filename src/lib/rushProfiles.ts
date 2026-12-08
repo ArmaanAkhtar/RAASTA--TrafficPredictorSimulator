@@ -1,7 +1,6 @@
 // src/lib/rushProfiles.ts
 // Hourly base rush scores (0-100), index 0 = 00:00 ... 23 = 23:00.
 // Imported directly so predict() stays synchronous.
-// KEEP IN SYNC with public/data/rush_profiles.json (scripts/test-prediction.ts warns if they differ).
 //
 // Karachi pattern: light 0-6, morning peak 8-10, school/uni closing 13-16,
 // evening office peak 17-20 (highest of the day).

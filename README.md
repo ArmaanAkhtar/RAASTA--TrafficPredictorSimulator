@@ -46,7 +46,7 @@ It's 4 PM. A student leaves university and heads for Shahrah-e-Faisal. Twenty mi
 **Raasta** (Urdu for *the way*) fixes that. Pick a road and the time you plan to leave, and Raasta tells you:
 
 - **Right now:** how heavy the rush is on that road (light, medium or heavy, score out of 100)
-- **Next hour:** the chance of a jam in the next hour, plus a 4-hour forecast
+- **Next hour:** rush risk, plus a 4-hour forecast
 - **Better route:** a smarter way to go, with its own jam chance and the minutes you save
 
 All of it inside an interactive 3D model of Karachi's real road network.
@@ -95,7 +95,7 @@ It answers the question no map in Karachi answers: *"If I leave at this time, ho
 
 1. **Search or tap** a road, area or landmark. The camera flies to it.
 2. **Pick when you're leaving** (day + time). Every road recolours.
-3. **Read the prediction:** rush now, jam chance next hour, 4-hour forecast.
+3. **Read the prediction:** rush now, rush risk next hour, 4-hour forecast.
 4. **Plan a trip:** Raasta draws the better route and compares it with the busy road you avoided.
 5. **Check the cameras** on that road or route.
 
@@ -140,7 +140,7 @@ The engine is a **pure, synchronous TypeScript function** with all numbers in on
 
 ![Cameras](docs/images/diagram_gov.png)
 
-Raasta already maps Karachi's traffic cameras to their **roads, areas and routes**. Today each feed shows **"Live feed restricted"** because public access has not been granted.
+Raasta already maps Karachi's traffic cameras to their **roads, areas and routes**. The camera view is a demo because live feeds need Safe City access.
 
 **If the government grants camera access**, Raasta becomes a **traffic control tool**: the prediction shows *where* a jam will form in the next hour, and the live camera shows *what is happening now*, so wardens can be sent and signals adjusted **before** the jam builds. Raasta can run as a **private government version** for the traffic control room, and stay a public app for citizens.
 
@@ -224,7 +224,7 @@ Other commands:
 ```bash
 npm run build        # production build (same as Vercel)
 npm run start        # run the production build
-npx tsc --noEmit     # type check
+npm run typecheck    # generate Next.js types and type check
 ```
 
 > **Windows PowerShell:** if `npx` is blocked, run once:

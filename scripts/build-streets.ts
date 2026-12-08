@@ -99,7 +99,7 @@ function main() {
     for (let i = 1; i < pts.length; i++) totalM += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
 
     // simplify, round to whole metres and drop repeats
-    let line: Pt[] = [];
+    const line: Pt[] = [];
     for (const [x, y] of simplify(pts, SIMPLIFY_M)) {
       const p: Pt = [Math.round(x), Math.round(y)];
       const last = line[line.length - 1];

@@ -11,7 +11,6 @@ import type { Pt, Road, RoadType } from '../src/lib/types';
 
 const ROOT = process.cwd();
 const ROADS_FILE = path.join(ROOT, 'public', 'data', 'roads.geojson');
-const PROFILES_JSON = path.join(ROOT, 'public', 'data', 'rush_profiles.json');
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -52,19 +51,6 @@ const cell = (score: number, level: string, jam: number) =>
   `${String(score).padStart(3)} ${level[0].toUpperCase()} ${String(jam).padStart(3)}%`;
 
 function main(): void {
-  // 1. JSON vs TS sync check
-  if (fs.existsSync(PROFILES_JSON)) {
-    const json: unknown = JSON.parse(fs.readFileSync(PROFILES_JSON, 'utf8'));
-    const same = JSON.stringify(json) === JSON.stringify(RUSH_PROFILES);
-    console.log(
-      same
-        ? 'rush_profiles.json matches rushProfiles.ts: OK'
-        : 'WARNING: rush_profiles.json and rushProfiles.ts are different. Copy the numbers across.',
-    );
-  } else {
-    console.log('WARNING: public/data/rush_profiles.json not found.');
-  }
-
   const roads = loadRoadsFromDisk();
   const wanted = ['Shahrah-e-Faisal', 'University Road', 'Rashid Minhas Road', 'I.I. Chundrigar Road'];
   const picked: Road[] = [];
@@ -77,7 +63,7 @@ function main(): void {
   const generic = roads.find((r) => r.type === 'arterial' && !(r.name in RUSH_PROFILES.byRoad));
   if (generic) picked.push(generic);
 
-  // 2. Wednesday table
+  // 1. Wednesday table
   const hours = [3, 9, 13, 16, 18, 22];
   console.log('\nWednesday   (cell = score, level L/M/H, jam chance next hour)\n');
   console.log(pad('Road', 26) + hours.map((h) => pad(`${String(h).padStart(2, '0')}:00`, 13)).join(''));
@@ -90,7 +76,7 @@ function main(): void {
     console.log(pad(r.name.slice(0, 25), 26) + row.join(''));
   }
 
-  // 3. Special days
+  // 2. Special days
   const specials: Array<{ label: string; day: number; hour: number }> = [
     { label: 'Fri 13:00 (Jummah)', day: 5, hour: 13 },
     { label: 'Fri 15:00 (surge)', day: 5, hour: 15 },
@@ -107,7 +93,7 @@ function main(): void {
     console.log(pad(r.name.slice(0, 25), 26) + row.join(''));
   }
 
-  // 4. Sanity checks
+  // 3. Sanity checks
   console.log('\nSanity checks');
   const faisal = roads.find((r) => r.name === 'Shahrah-e-Faisal');
   if (faisal) {
@@ -122,7 +108,7 @@ function main(): void {
     console.log('  FAIL  Shahrah-e-Faisal not found in roads.geojson');
   }
 
-  // 5. Speed
+  // 4. Speed
   const t0 = Date.now();
   for (const r of roads) predict(r, { day: 3, hour: 17, minute: 0 });
   console.log(`  info  predict() for all ${roads.length} roads took ${Date.now() - t0} ms\n`);
