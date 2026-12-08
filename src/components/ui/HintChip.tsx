@@ -4,52 +4,66 @@
 // No props: reads the store only.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 
 const STORAGE_KEY = 'raasta-hint-done';
+const listeners = new Set<() => void>();
+let doneForSession = false;
+
+function getSnapshot(): string {
+  if (typeof window === 'undefined') return 'loading';
+  let done = doneForSession;
+  try {
+    done ||= window.localStorage.getItem(STORAGE_KEY) === '1';
+  } catch {
+    // Keep the hint available if storage is blocked.
+  }
+  const touch = window.matchMedia('(hover: none)').matches;
+  return `${done ? 'done' : 'new'}:${touch ? 'touch' : 'mouse'}`;
+}
+
+function getServerSnapshot(): string {
+  return 'loading';
+}
+
+function subscribe(onStoreChange: () => void): () => void {
+  listeners.add(onStoreChange);
+  window.addEventListener('storage', onStoreChange);
+  return () => {
+    listeners.delete(onStoreChange);
+    window.removeEventListener('storage', onStoreChange);
+  };
+}
+
+function markDone(): void {
+  doneForSession = true;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, '1');
+  } catch {
+    // The hint stays dismissed for this session.
+  }
+  for (const listener of listeners) listener();
+}
 
 export default function HintChip() {
   const selectedRoadId = useAppStore((s) => s.selectedRoadId);
-
-  const [ready, setReady] = useState(false); // browser-only, avoids hydration mismatch
-  const [done, setDone] = useState(false);
-  const [touch, setTouch] = useState(false);
-
-  // Read storage + device type once in the browser
-  useEffect(() => {
-    let seen = false;
-    try {
-      seen = window.localStorage.getItem(STORAGE_KEY) === '1';
-    } catch {
-      seen = false;
-    }
-    setDone(seen);
-    setTouch(window.matchMedia('(hover: none)').matches);
-    setReady(true);
-  }, []);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const [doneState, device] = snapshot.split(':');
+  const done = doneState === 'done';
+  const touch = device === 'touch';
 
   // First time a road is selected, the user has learned it: hide for good
   useEffect(() => {
     if (!selectedRoadId || done) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, '1');
-    } catch {
-      // storage blocked: hint may show again next visit, which is fine
-    }
-    setDone(true);
+    markDone();
   }, [selectedRoadId, done]);
 
   const dismiss = () => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, '1');
-    } catch {
-      // ignore
-    }
-    setDone(true);
+    markDone();
   };
 
-  if (!ready || done || selectedRoadId) return null;
+  if (snapshot === 'loading' || done || selectedRoadId) return null;
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-6 z-20 flex justify-center px-4">

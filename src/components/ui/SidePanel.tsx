@@ -5,7 +5,14 @@
 
 import { useEffect, useMemo, useRef } from 'react';
 import { Bar, BarChart, Cell, ResponsiveContainer, XAxis, YAxis } from 'recharts';
-import { findAltRoute, LEVEL_COLOR, levelOf, predict } from '../../lib/api';
+import {
+  findAltRoute,
+  LEVEL_COLOR,
+  levelOf,
+  PREDICTION_NOTE,
+  predict,
+  shouldShowBetterRoute,
+} from '../../lib/api';
 import type { RoadType, RouteResult, RushLevel, SelectedTime } from '../../lib/types';
 import { useAppStore } from '../../store/useAppStore';
 import { formatTime } from './TimePicker';
@@ -43,20 +50,8 @@ function BetterRouteCard({ mainJam }: { mainJam: number }) {
   const showRoute = useAppStore((s) => s.showRoute);
   const setShowRoute = useAppStore((s) => s.setShowRoute);
 
-  if (mainJam <= ROUTE_THRESHOLD) {
-    return (
-      <div className="raasta-card p-3 text-sm text-slate-400">
-        Jam chance is low, no detour needed.
-      </div>
-    );
-  }
-
-  if (!altRoute) {
-    return (
-      <div className="raasta-card p-3 text-sm text-slate-400">
-        No better route found nearby. Try leaving a bit later.
-      </div>
-    );
+  if (mainJam <= ROUTE_THRESHOLD || !altRoute || !shouldShowBetterRoute(altRoute)) {
+    return <p className="text-xs text-slate-400">No faster route right now. This road is still your best option.</p>;
   }
 
   const nameOf = new Map(roads.map((r) => [r.id, r.name]));
@@ -85,12 +80,9 @@ function BetterRouteCard({ mainJam }: { mainJam: number }) {
         <div>
           <p className="text-xs text-slate-400">Time</p>
           <p className="text-xl font-bold tabular-nums text-slate-100">
-            {saved > 0 ? `${saved} min` : saved <= -5 ? `+${-saved} min` : `${altRoute.minutes} min`}
+            {saved} min
           </p>
-          <p className="text-xs text-slate-500">
-            {saved > 0 ? 'saved' : saved <= -5 ? 'longer, but less jam risk' : 'about the same time'} ·{' '}
-            {altRoute.distanceKm} km
-          </p>
+          <p className="text-xs text-slate-500">saved · {altRoute.distanceKm} km</p>
         </div>
       </div>
 
@@ -139,9 +131,10 @@ export default function SidePanel({ mobileEmbedded = false }: { mobileEmbedded?:
       return;
     }
     const route = findAltRoute(roads, road.id, selectedTime);
-    ownRoute.current = route;
-    setAltRoute(route);
-    if (route && autoShownFor.current !== road.id) {
+    const betterRoute = shouldShowBetterRoute(route) ? route : null;
+    ownRoute.current = betterRoute;
+    setAltRoute(betterRoute);
+    if (betterRoute && autoShownFor.current !== road.id) {
       autoShownFor.current = road.id;
       setShowRoute(true);
     }
@@ -188,6 +181,7 @@ export default function SidePanel({ mobileEmbedded = false }: { mobileEmbedded?:
           <p className="text-xs text-slate-400">
             {TYPE_LABEL[road.type]} · {(road.lengthM / 1000).toFixed(1)} km
           </p>
+          <p className="mt-1 text-[10px] text-slate-500">{PREDICTION_NOTE}</p>
         </div>
         <button
           type="button"
@@ -213,7 +207,7 @@ export default function SidePanel({ mobileEmbedded = false }: { mobileEmbedded?:
             <p className="text-xs text-slate-400">Rush score {prediction.nowScore}/100</p>
           </div>
           <div className="raasta-card p-3">
-            <p className="raasta-section-label">Jam chance next hour</p>
+            <p className="raasta-section-label">Rush risk next hour</p>
             <p className="mt-1 text-[28px] font-bold tabular-nums" style={{ color: jamColor(jam) }}>
               {jam}%
             </p>

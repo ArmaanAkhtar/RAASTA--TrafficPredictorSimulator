@@ -141,7 +141,7 @@ export default function CameraModal() {
 
           <section className="raasta-card w-full p-4 sm:p-5" aria-labelledby="restricted-feed-title">
             <h3 id="restricted-feed-title" className="text-sm font-semibold text-[#f6f2ea]">
-              Live feed restricted
+              Demo: live feed not connected (needs Safe City access)
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-[#8f9bb8]">
               {RESTRICTED_FEED_MESSAGE}

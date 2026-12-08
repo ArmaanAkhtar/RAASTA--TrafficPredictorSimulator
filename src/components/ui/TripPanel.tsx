@@ -6,7 +6,7 @@
 
 import { useMemo } from 'react';
 import { Bar, BarChart, Cell, ResponsiveContainer, XAxis, YAxis } from 'recharts';
-import { LEVEL_COLOR } from '../../lib/api';
+import { LEVEL_COLOR, PREDICTION_NOTE } from '../../lib/api';
 import { planDeparture, type DepartureSlot } from '../../lib/departure';
 import { useLocationStore } from '../../lib/location';
 import type { Place } from '../../lib/places';
@@ -136,6 +136,7 @@ export default function TripPanel({ mobileEmbedded = false }: { mobileEmbedded?:
           <p className="text-xs text-slate-400">
             Leaving {DAYS[selectedTime.day]} {formatTime(selectedTime.hour, selectedTime.minute)}
           </p>
+          <p className="mt-1 text-[10px] text-slate-500">{PREDICTION_NOTE}</p>
         </div>
         <button
           type="button"
@@ -331,7 +332,6 @@ export default function TripPanel({ mobileEmbedded = false }: { mobileEmbedded?:
             {MODE_LABEL[other]} instead: {otherTrip.minutes} min · {otherTrip.distanceKm} km · {otherTrip.fuelLitres.toFixed(1)} L
           </button>
         )}
-        <p className="text-[10px] text-slate-500">Predictions come from typical Karachi traffic patterns, not live data.</p>
       </div>
     </aside>
   );

@@ -7,7 +7,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getGraph } from '../src/lib/graph';
 import { predict } from '../src/lib/prediction';
-import { findAltRoute } from '../src/lib/routing';
+import {
+  findAltRoute,
+  MIN_ALT_ROUTE_SAVINGS_MINUTES,
+  shouldShowBetterRoute,
+} from '../src/lib/routing';
 import type { Pt, Road, RoadType } from '../src/lib/types';
 
 const ROADS_FILE = path.join(process.cwd(), 'public', 'data', 'roads.geojson');
@@ -51,6 +55,14 @@ function loadRoads(): Road[] {
 }
 
 function main(): void {
+  const smallSavingAlternative = { minutesSaved: 2 };
+  const correctlyHidden =
+    MIN_ALT_ROUTE_SAVINGS_MINUTES === 3 && !shouldShowBetterRoute(smallSavingAlternative);
+  console.log(
+    `\n${correctlyHidden ? 'PASS' : 'FAIL'}  alternatives saving less than 3 minutes are not shown as a better route`,
+  );
+  if (!correctlyHidden) process.exitCode = 1;
+
   const roads = loadRoads();
 
   // Graph stats
@@ -107,6 +119,10 @@ function main(): void {
     if (!route) {
       console.log(`  no alternative found   [${ms.toFixed(1)} ms]`);
       continue;
+    }
+    if (route.minutesSaved < 3 && shouldShowBetterRoute(route)) {
+      console.log(`  FAIL: ${route.minutesSaved}-minute alternative would be shown as a better route`);
+      process.exitCode = 1;
     }
     const via = route.roadIds
       .slice(0, 4)

@@ -15,10 +15,15 @@ import type { Prediction, Pt, Road, RouteResult, SelectedTime } from './types';
 
 const FREE_KMH = 50;
 const HEAVY_KMH = 12;
+export const MIN_ALT_ROUTE_SAVINGS_MINUTES = 3;
 /** If a road endpoint only touches the selected road, look this far for another start node. */
 const ENDPOINT_SEARCH_M = 1500;
 /** Ignore detours between road ends that are closer than this. */
 const MIN_ROUTE_M = 1000;
+
+export function shouldShowBetterRoute(route: Pick<RouteResult, 'minutesSaved'> | null): boolean {
+  return route !== null && route.minutesSaved >= MIN_ALT_ROUTE_SAVINGS_MINUTES;
+}
 
 // ---------------------------------------------------------------------------
 // How the user travels: Car, Bike (motorbike) or Paidal (on foot)
