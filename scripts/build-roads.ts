@@ -6,11 +6,12 @@
  *   Input:  scripts/data/karachi_raw.geojson   (lon/lat, exported from overpass-turbo.eu)
  *   Output: public/data/roads.geojson          (local metres, one MultiLineString per named road)
  *
- * Uses only Node built-ins (fs, path). Run it from the project root.
+ * Uses Node built-ins and the shared road aliases. Run it from the project root.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { projectLatLon } from './bbox';
+import roadAliases from './data/road_aliases.json';
 
 type Pt = [number, number];
 type RoadType = 'highway' | 'arterial' | 'local';
@@ -45,56 +46,6 @@ const KEY_ROADS = [
   'I.I. Chundrigar Road',
 ];
 
-/**
- * Spelling variants -> one canonical name.
- * Key = name in lowercase with everything except a-z and 0-9 removed (see canonKey).
- * If the stats say a key road is MISSING, look at the suggestions, add the
- * variant here and run the script again.
- */
-const ALIASES: Record<string, string> = {
-  // Shahrah-e-Faisal
-  shahrahefaisal: 'Shahrah-e-Faisal',
-  sharahefaisal: 'Shahrah-e-Faisal',
-  shahraefaisal: 'Shahrah-e-Faisal',
-  sharaefaisal: 'Shahrah-e-Faisal',
-  shahrahifaisal: 'Shahrah-e-Faisal',
-  shahraheefaisal: 'Shahrah-e-Faisal',
-  faisalroad: 'Shahrah-e-Faisal',
-  shahrahefaisaldrighroad: 'Shahrah-e-Faisal',
-  shahrahefaisalscandalpointroad: 'Shahrah-e-Faisal',
-  shahrahefaisalshahrahefaisaldrighroad: 'Shahrah-e-Faisal',
-  sharaefaisaldrighroad: 'Shahrah-e-Faisal',
-  // University Road
-  universityroad: 'University Road',
-  universityrd: 'University Road',
-  // M.A. Jinnah Road
-  majinnahroad: 'M.A. Jinnah Road',
-  majinnahrd: 'M.A. Jinnah Road',
-  mohammadalijinnahroad: 'M.A. Jinnah Road',
-  muhammadalijinnahroad: 'M.A. Jinnah Road',
-  mohammedalijinnahroad: 'M.A. Jinnah Road',
-  // Rashid Minhas Road
-  rashidminhasroad: 'Rashid Minhas Road',
-  rashidminhasrd: 'Rashid Minhas Road',
-  shaheedrashidminhasroad: 'Rashid Minhas Road',
-  // Shahrah-e-Pakistan
-  shahrahepakistan: 'Shahrah-e-Pakistan',
-  sharahepakistan: 'Shahrah-e-Pakistan',
-  shahraepakistan: 'Shahrah-e-Pakistan',
-  sharaepakistan: 'Shahrah-e-Pakistan',
-  // Korangi Road
-  korangiroad: 'Korangi Road',
-  korangird: 'Korangi Road',
-  // Lyari Expressway
-  lyariexpressway: 'Lyari Expressway',
-  lyariexpresswaynorthbound: 'Lyari Expressway',
-  lyariexpresswaysouthbound: 'Lyari Expressway',
-  // I.I. Chundrigar Road
-  iichundrigarroad: 'I.I. Chundrigar Road',
-  iichundrigarrd: 'I.I. Chundrigar Road',
-  ibrahimismailchundrigarroad: 'I.I. Chundrigar Road',
-};
-
 // ----------------------------------------------------------------------------
 // Small helpers
 // ----------------------------------------------------------------------------
@@ -124,6 +75,10 @@ function normaliseName(name: string): string {
 function canonKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
+
+const ROAD_ALIASES = new Map(
+  Object.entries(roadAliases).map(([alias, canonicalName]) => [canonKey(alias), canonicalName]),
+);
 
 function slugify(name: string): string {
   return name
@@ -286,7 +241,7 @@ function main(): void {
     let name: string;
     if (rawName) {
       const clean = normaliseName(rawName);
-      name = ALIASES[canonKey(clean)] ?? clean;
+      name = ROAD_ALIASES.get(canonKey(clean)) ?? clean;
     } else if (rank === 3) {
       unnamedCount++;
       name = `Unnamed Highway ${unnamedCount}`;
@@ -402,7 +357,7 @@ function main(): void {
     }
   }
   if (missing > 0) {
-    console.log('\nTip: if a similar name is listed, add it to ALIASES in this script and run again.');
+    console.log('\nTip: if a similar name is listed, add it to scripts/data/road_aliases.json and run again.');
   }
   console.log('');
 }

@@ -1,9 +1,22 @@
 // src/lib/roads.ts
 // Loads the cleaned roads file produced by scripts/build-roads.ts.
 import type { Pt, Road, RoadType } from './types';
+import roadAliases from '../../scripts/data/road_aliases.json';
 
 const ROADS_URL = '/data/roads.geojson';
 const ROAD_TYPES: readonly RoadType[] = ['highway', 'arterial', 'local'];
+
+function roadNameKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+const ROAD_ALIASES = new Map(
+  Object.entries(roadAliases).map(([alias, canonicalName]) => [roadNameKey(alias), canonicalName]),
+);
+
+function canonicalRoadName(name: string): string {
+  return ROAD_ALIASES.get(roadNameKey(name)) ?? name;
+}
 
 // ---------- runtime type guards (no `any`) ----------
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -56,7 +69,7 @@ function parseRoad(feature: unknown): Road | null {
   }
   const segments = parseSegments(feature.geometry);
   if (segments.length === 0) return null;
-  return { id, name, type, segments, lengthM, center: [center[0], center[1]] };
+  return { id, name: canonicalRoadName(name), type, segments, lengthM, center: [center[0], center[1]] };
 }
 
 /** Fetches /data/roads.geojson and returns validated roads. */
