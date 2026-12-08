@@ -8,6 +8,7 @@ import * as path from 'path';
 import { PLACES } from '../src/lib/places';
 import { planDeparture } from '../src/lib/departure';
 import { findTrip } from '../src/lib/routing';
+import { canonicalRoadName } from '../src/lib/roadNames';
 import type { Pt, Road, RoadType } from '../src/lib/types';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -27,7 +28,7 @@ function loadRoads(): Road[] {
     const segments: Pt[][] = [];
     const coords = f.geometry.coordinates;
     if (Array.isArray(coords)) for (const line of coords) if (Array.isArray(line)) segments.push(line.filter(isPt).map((p) => [p[0], p[1]] as Pt));
-    out.push({ id, name, type, segments: segments.filter((s) => s.length >= 2), lengthM, center: [center[0], center[1]] });
+    out.push({ id, name: canonicalRoadName(name), type, segments: segments.filter((s) => s.length >= 2), lengthM, center: [center[0], center[1]] });
   }
   return out;
 }

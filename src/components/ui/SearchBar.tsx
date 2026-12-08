@@ -8,6 +8,7 @@ import { useAllPlaces } from '../../lib/osmPlaces';
 import { MAP_BBOX } from '../../lib/mapBounds';
 import { projectLatLon } from '../../lib/projection';
 import { PLACE_KIND_LABEL, type Place } from '../../lib/places';
+import { canonicalRoadName } from '../../lib/roadNames';
 import { useTripStore } from '../../lib/trip';
 import type { Road, RoadType } from '../../lib/types';
 import { useAppStore } from '../../store/useAppStore';
@@ -55,7 +56,7 @@ const searchVariants = (value: string): string[] => {
   return compact === withoutE ? [compact] : [compact, withoutE];
 };
 const makeSearchKeys = (...values: Array<string | undefined>): string[] =>
-  [...new Set(values.filter((value): value is string => !!value).flatMap(searchVariants))];
+  [...new Set(values.filter((value): value is string => !!value).flatMap((value) => searchVariants(canonicalRoadName(value))))];
 const hitId = (hit: Hit) => hit.kind === 'road' ? `road-${hit.road.id}` : hit.place.id;
 const hitName = (hit: Hit) => hit.kind === 'road' ? hit.road.name : hit.place.name;
 
@@ -63,7 +64,8 @@ function photonPlace(feature: PhotonFeature, index: number): Place | null {
   const coordinates = feature.geometry?.coordinates;
   if (!Array.isArray(coordinates) || typeof coordinates[0] !== 'number' || typeof coordinates[1] !== 'number') return null;
   const props = feature.properties ?? {};
-  const name = typeof props.name === 'string' ? props.name.trim() : '';
+  const rawName = typeof props.name === 'string' ? props.name.trim() : '';
+  const name = canonicalRoadName(rawName);
   if (!name) return null;
   const lon = coordinates[0];
   const lat = coordinates[1];

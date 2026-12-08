@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { projectLatLon } from './bbox';
-import roadAliases from './data/road_aliases.json';
+import { canonicalRoadName } from '../src/lib/roadNames';
 
 type Pt = [number, number];
 type RoadType = 'highway' | 'arterial' | 'local';
@@ -71,14 +71,6 @@ function str(v: unknown): string | undefined {
 function normaliseName(name: string): string {
   return name.trim().replace(/\s+/g, ' ');
 }
-
-function canonKey(name: string): string {
-  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-const ROAD_ALIASES = new Map(
-  Object.entries(roadAliases).map(([alias, canonicalName]) => [canonKey(alias), canonicalName]),
-);
 
 function slugify(name: string): string {
   return name
@@ -241,7 +233,7 @@ function main(): void {
     let name: string;
     if (rawName) {
       const clean = normaliseName(rawName);
-      name = ROAD_ALIASES.get(canonKey(clean)) ?? clean;
+      name = canonicalRoadName(clean);
     } else if (rank === 3) {
       unnamedCount++;
       name = `Unnamed Highway ${unnamedCount}`;

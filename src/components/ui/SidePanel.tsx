@@ -15,6 +15,7 @@ import {
 } from '../../lib/api';
 import type { RoadType, RouteResult, RushLevel, SelectedTime } from '../../lib/types';
 import { useAppStore } from '../../store/useAppStore';
+import { canonicalRoadName } from '../../lib/roadNames';
 import { formatTime } from './TimePicker';
 import { CameraList, useCameras } from './CameraList';
 import { camerasOnRoad } from '../../lib/cameras';
@@ -54,7 +55,7 @@ function BetterRouteCard({ mainJam }: { mainJam: number }) {
     return <p className="text-xs text-slate-400">No faster route right now. This road is still your best option.</p>;
   }
 
-  const nameOf = new Map(roads.map((r) => [r.id, r.name]));
+  const nameOf = new Map(roads.map((r) => [r.id, canonicalRoadName(r.name)]));
   const named = altRoute.roadIds
     .map((id) => nameOf.get(id) ?? '')
     .filter((n) => n !== '' && !n.startsWith('Unnamed'));

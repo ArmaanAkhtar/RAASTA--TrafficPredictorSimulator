@@ -12,6 +12,7 @@ import {
   MIN_ALT_ROUTE_SAVINGS_MINUTES,
   shouldShowBetterRoute,
 } from '../src/lib/routing';
+import { canonicalRoadName } from '../src/lib/roadNames';
 import type { Pt, Road, RoadType } from '../src/lib/types';
 
 const ROADS_FILE = path.join(process.cwd(), 'public', 'data', 'roads.geojson');
@@ -49,7 +50,7 @@ function loadRoads(): Road[] {
       for (const p of line) if (isPt(p)) pts.push([p[0], p[1]]);
       if (pts.length >= 2) segments.push(pts);
     }
-    roads.push({ id, name, type, segments, lengthM, center: [center[0], center[1]] });
+    roads.push({ id, name: canonicalRoadName(name), type, segments, lengthM, center: [center[0], center[1]] });
   }
   return roads;
 }

@@ -4,6 +4,7 @@
 // so being a few hundred metres off does not matter.
 import type { Pt, Road } from './types';
 import { projectLatLon } from './projection';
+import { canonicalRoadName } from './roadNames';
 
 export interface Place {
   id: string;
@@ -85,7 +86,7 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 
 export const PLACES: Place[] = RAW.map(([name, kind, lat, lon]) => ({
   id: `place-${slug(name)}`,
-  name,
+  name: canonicalRoadName(name),
   kind,
   point: toLocal(lat, lon),
 }));
@@ -94,7 +95,7 @@ export const PLACES: Place[] = RAW.map(([name, kind, lat, lon]) => ({
 export function tripOptions(roads: Road[], extra: Place[] = []): Place[] {
   return [
     ...PLACES,
-    ...extra,
-    ...roads.map((r) => ({ id: `road-${r.id}`, name: r.name, kind: 'road' as const, point: r.center })),
+    ...extra.map((place) => ({ ...place, name: canonicalRoadName(place.name) })),
+    ...roads.map((r) => ({ id: `road-${r.id}`, name: canonicalRoadName(r.name), kind: 'road' as const, point: r.center })),
   ];
 }

@@ -1,6 +1,7 @@
 // Loads public/data/places.json once for search, trip planning, and map labels.
 import { create } from 'zustand';
 import { PLACES, type Place } from './places';
+import { canonicalRoadName } from './roadNames';
 import type { Pt } from './types';
 
 const KINDS = ['area', 'landmark', 'street'] as const;
@@ -42,7 +43,7 @@ function loadPlace(row: unknown, index: number): Place | null {
     const kind = legacyKinds[Number(row[1])] ?? 'landmark';
     return {
       id: `osm-${index}-${slug(row[0])}`,
-      name: row[0],
+      name: canonicalRoadName(row[0]),
       kind,
       point: [row[2], row[3]],
       cat: typeof row[4] === 'string' && row[4] ? row[4] : undefined,
@@ -58,7 +59,7 @@ function loadPlace(row: unknown, index: number): Place | null {
     : undefined;
   return {
     id: typeof place.id === 'string' ? place.id : `osm-${index}-${slug(place.name)}`,
-    name: place.name,
+    name: canonicalRoadName(place.name),
     kind,
     point: place.center,
     nameEn: typeof place.nameEn === 'string' ? place.nameEn : undefined,

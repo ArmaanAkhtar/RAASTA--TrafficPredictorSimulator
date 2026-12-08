@@ -18,6 +18,7 @@ import { useAppStore } from '../../store/useAppStore';
 import { formatTime } from './TimePicker';
 import { CameraList, useCameras } from './CameraList';
 import { camerasAlongRoute } from '../../lib/cameras';
+import { canonicalRoadName } from '../../lib/roadNames';
 import { useRoadGraph } from '../../lib/roadGraphStore';
 import { useSettledValue } from '../three/usePerformance';
 import { useMobileSheet } from './useMobileSheet';
@@ -82,7 +83,7 @@ export default function TripPanel({ mobileEmbedded = false }: { mobileEmbedded?:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, roads, fromPoint, toPoint, settledTime, mode, vehicle, graphVersion]);
 
-  const nameOf = useMemo(() => new Map(roads.map((r) => [r.id, r.name])), [roads]);
+  const nameOf = useMemo(() => new Map(roads.map((r) => [r.id, canonicalRoadName(r.name)])), [roads]);
   const routeCameras = useMemo(
     () => (current ? camerasAlongRoute(allCameras, current.path) : []),
     [allCameras, current],

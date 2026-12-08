@@ -6,6 +6,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { PLACES } from '../src/lib/places';
+import { canonicalRoadName } from '../src/lib/roadNames';
 import { parseRoadGraph, parseRoadGraphBinary, setDirectedGraph } from '../src/lib/roadGraph';
 import { findAltRoute, findTrip } from '../src/lib/routing';
 import type { Pt, Road, RoadType } from '../src/lib/types';
@@ -24,7 +25,7 @@ if (isRec(roadsJson) && Array.isArray(roadsJson.features)) {
     const segs: Pt[][] = [];
     const c = f.geometry.coordinates;
     if (Array.isArray(c)) for (const l of c) if (Array.isArray(l)) segs.push(l.filter(isPt).map((p) => [p[0], p[1]] as Pt));
-    roads.push({ id, name, type, segments: segs, lengthM, center: [center[0], center[1]] });
+    roads.push({ id, name: canonicalRoadName(name), type, segments: segs, lengthM, center: [center[0], center[1]] });
   }
 }
 
@@ -42,6 +43,34 @@ const mainCount = g.main.reduce((a, b) => a + b, 0);
 console.log(`\nGraph: ${g.nodes.length} nodes, main network ${mainCount}, parsed in ${(performance.now() - t0).toFixed(0)} ms`);
 
 const nameOf = new Map(roads.map((r) => [r.id, r.name]));
+const aliasChecks: Array<[string, string]> = [
+  ['Khayaban e Hafiz', 'Khayaban-e-Hafiz'],
+  ['Khayaban e Iqbal', 'Khayaban-e-Iqbal'],
+  ['Khayaban e Ittehad', 'Khayaban-e-Ittehad'],
+  ['Khayaban e Mujahid', 'Khayaban-e-Mujahid'],
+  ['Khayaban e Saadi', 'Khayaban-e-Saadi'],
+  ['Khayaban e Shahbaz', 'Khayaban-e-Shahbaz'],
+  ['Khayaban e Shaheen', 'Khayaban-e-Shaheen'],
+  ['Khayaban e Shamsheer', 'Khayaban-e-Shamsheer'],
+  ['Khayaban e Shujaat', 'Khayaban-e-Shujaat'],
+  ['Shahrah e Attar', 'Shahrah-e-Attar'],
+  ['Shahrah e Firdousi', 'Shahrah-e-Firdousi'],
+  ['Shahrah e Ghalib', 'Shahrah-e-Ghalib'],
+  ['Shahrah e Jahangir', 'Shahrah-e-Jahangir'],
+  ['Shahrah e Qaddafi', 'Shahrah-e-Qaddafi'],
+  ['Shahrah e Qaideen', 'Shahrah-e-Qaideen'],
+  ['New M A Jinnah Road', 'New M.A. Jinnah Road'],
+  ['New MA Jinnah Road', 'New M.A. Jinnah Road'],
+  ['Siraj Ud Daula Road', 'Siraj ud Daula Road'],
+  ['S M Taufiq Road', 'SM Taufiq Road'],
+];
+const aliasesPass = aliasChecks.every(([input, expected]) => canonicalRoadName(input) === expected);
+const jinnahRoadsRemainDistinct =
+  canonicalRoadName('New M.A. Jinnah Road') !== canonicalRoadName('M.A. Jinnah Road');
+console.log(
+  `\n${aliasesPass && jinnahRoadsRemainDistinct ? 'PASS' : 'FAIL'}  ${aliasChecks.length} road aliases use canonical names; New M.A. Jinnah Road remains distinct`,
+);
+if (!aliasesPass || !jinnahRoadsRemainDistinct) process.exitCode = 1;
 const place = (n: string) => PLACES.find((p) => p.name === n)!.point;
 const time = { day: 3, hour: 16, minute: 0 };
 

@@ -7,6 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { predict } from '../src/lib/prediction';
 import { RUSH_PROFILES } from '../src/lib/rushProfiles';
+import { canonicalRoadName } from '../src/lib/roadNames';
 import type { Pt, Road, RoadType } from '../src/lib/types';
 
 const ROOT = process.cwd();
@@ -41,7 +42,7 @@ function loadRoadsFromDisk(): Road[] {
     if (typeof id !== 'string' || typeof name !== 'string' || !isRoadType(type)) continue;
     if (typeof lengthM !== 'number' || !isPt(center)) continue;
     // Segments are not needed for prediction
-    roads.push({ id, name, type, segments: [], lengthM, center: [center[0], center[1]] });
+    roads.push({ id, name: canonicalRoadName(name), type, segments: [], lengthM, center: [center[0], center[1]] });
   }
   return roads;
 }

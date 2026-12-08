@@ -20,6 +20,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { projectLatLon } from './bbox';
+import { canonicalRoadName } from '../src/lib/roadNames';
 
 type Pt = [number, number];
 type Cls = 0 | 1 | 2 | 3; // 0 highway, 1 arterial, 2 local, 3 street / gali (slow, local rush profile)
@@ -52,21 +53,6 @@ const MAX_UNCLASSIFIED_M = 150;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined);
 const canonKey = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-// Same spelling merges as build-roads.ts (keep in sync if you add aliases there)
-const ALIASES: Record<string, string> = {
-  shahrahefaisal: 'Shahrah-e-Faisal', sharahefaisal: 'Shahrah-e-Faisal', shahraefaisal: 'Shahrah-e-Faisal',
-  sharaefaisal: 'Shahrah-e-Faisal', shahrahifaisal: 'Shahrah-e-Faisal', shahraheefaisal: 'Shahrah-e-Faisal',
-  faisalroad: 'Shahrah-e-Faisal', shahrahefaisaldrighroad: 'Shahrah-e-Faisal', shahrahefaisalscandalpointroad: 'Shahrah-e-Faisal',
-  shahrahefaisalshahrahefaisaldrighroad: 'Shahrah-e-Faisal', sharaefaisaldrighroad: 'Shahrah-e-Faisal', universityroad: 'University Road', universityrd: 'University Road',
-  majinnahroad: 'M.A. Jinnah Road', majinnahrd: 'M.A. Jinnah Road', mohammadalijinnahroad: 'M.A. Jinnah Road',
-  muhammadalijinnahroad: 'M.A. Jinnah Road', mohammedalijinnahroad: 'M.A. Jinnah Road',
-  rashidminhasroad: 'Rashid Minhas Road', rashidminhasrd: 'Rashid Minhas Road', shaheedrashidminhasroad: 'Rashid Minhas Road',
-  shahrahepakistan: 'Shahrah-e-Pakistan', sharahepakistan: 'Shahrah-e-Pakistan', shahraepakistan: 'Shahrah-e-Pakistan',
-  sharaepakistan: 'Shahrah-e-Pakistan', korangiroad: 'Korangi Road', korangird: 'Korangi Road',
-  lyariexpressway: 'Lyari Expressway', lyariexpresswaynorthbound: 'Lyari Expressway', lyariexpresswaysouthbound: 'Lyari Expressway',
-  iichundrigarroad: 'I.I. Chundrigar Road', iichundrigarrd: 'I.I. Chundrigar Road', ibrahimismailchundrigarroad: 'I.I. Chundrigar Road',
-};
 
 function lineLength(pts: Pt[]): number {
   let s = 0;
@@ -189,9 +175,7 @@ function main(): void {
     const name = str(tags['name:en']) ?? str(tags.name) ?? str(tags.ref);
     let roadIdx = -1;
     if (name) {
-      const canon = canonKey(name.replace(/\s+/g, ' '));
-      const aliased = ALIASES[canon];
-      roadIdx = idxByCanon.get(aliased ? canonKey(aliased) : canon) ?? -1;
+      roadIdx = idxByCanon.get(canonKey(canonicalRoadName(name))) ?? -1;
     }
     const idText = String(props['@id'] ?? f.id ?? '');
     const osmId = Number(idText.replace(/^way\//, '')) || 0;
