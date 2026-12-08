@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Grid, MapControls } from '@react-three/drei';
 import { Roads } from './Roads';
@@ -15,6 +15,16 @@ import { isWeakDevice } from './usePerformance';
 import { useDaylight } from './useDaylight';
 import { projectLatLon } from '@/lib/projection';
 import * as THREE from 'three';
+
+const SegmentDebug = lazy(() => import('./SegmentDebug').then((module) => ({ default: module.SegmentDebug })));
+
+function subscribeSearch(onChange: () => void): () => void {
+  window.addEventListener('popstate', onChange);
+  return () => window.removeEventListener('popstate', onChange);
+}
+
+const isSegmentDebug = () => new URLSearchParams(window.location.search).get('debug') === 'segments';
+const noSegmentDebugOnServer = () => false;
 
 function SceneReadiness() {
   const gl = useThree((state) => state.gl);
@@ -154,6 +164,7 @@ const getVisibleOnServer = () => true;
 
 export function Scene() {
   const tabVisible = useSyncExternalStore(subscribeVisibility, getVisible, getVisibleOnServer);
+  const debugSegments = useSyncExternalStore(subscribeSearch, isSegmentDebug, noSegmentDebugOnServer);
   const roads = useAppStore((state) => state.roads);
   // One fixed quality for everyone (no HD/Lite switch); phones just render at 1x resolution
   const weak = useMemo(() => isWeakDevice(), []);
@@ -210,6 +221,7 @@ export function Scene() {
 
       <Streets />
       <Roads />
+      {debugSegments && <Suspense fallback={null}><SegmentDebug /></Suspense>}
       <RouteLine />
       <CameraPins />
       <UserLocation />
