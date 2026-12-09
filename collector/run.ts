@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { canonicalRoadName } from '../src/lib/roadNames';
 import { parseRoadGraphBinary, type DirectedGraph } from '../src/lib/roadGraph';
 import type { Segment } from '../src/lib/types';
+import { fetchJson } from './http';
 import {
   buildChains,
   buildEndpointChains,
@@ -55,6 +56,11 @@ interface JobOutcome {
   job: RouteJob;
   legs: RouteLegResult[] | null;
   observedAt: string;
+  summary?: {
+    legsCount: number;
+    totalLengthMeters: number;
+    totalTravelTimeSeconds: number;
+  };
   error?: string;
 }
 
@@ -73,13 +79,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseArgs(args: string[]): { dryRun: boolean; limit: number | null } {
+function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; verbose: boolean } {
   let dryRun = false;
   let limit: number | null = null;
+  let verbose = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--dry-run') {
       dryRun = true;
+    } else if (arg === '--verbose') {
+      verbose = true;
     } else if (arg === '--limit') {
       const value = Number(args[index + 1]);
       if (!Number.isSafeInteger(value) || value < 1) throw new Error('--limit requires a positive integer.');
@@ -89,7 +98,7 @@ function parseArgs(args: string[]): { dryRun: boolean; limit: number | null } {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { dryRun, limit };
+  return { dryRun, limit, verbose };
 }
 
 function loadSegments(): Segment[] {
@@ -281,28 +290,22 @@ async function supabaseRequest(
   serviceKey: string,
   resource: string,
   init: RequestInit,
-): Promise<Response> {
-  let response: Response;
-  try {
-    response = await fetch(new URL(`/rest/v1/${resource}`, baseUrl), {
-      ...init,
-      headers: { ...supabaseHeaders(serviceKey), ...init.headers },
-      signal: AbortSignal.timeout(20_000),
-    });
-  } catch {
-    throw new Error(`Supabase request to ${resource} failed due to a network error or timeout.`);
-  }
-  if (!response.ok) throw new Error(`Supabase request to ${resource} returned HTTP ${response.status}.`);
-  return response;
+): Promise<unknown> {
+  const headers = new Headers(supabaseHeaders(serviceKey));
+  new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+  return fetchJson('supabase', new URL(`/rest/v1/${resource}`, baseUrl), {
+    ...init,
+    headers,
+    signal: init.signal ?? AbortSignal.timeout(20_000),
+  });
 }
 
 async function createRun(baseUrl: string, key: string, startedAt: string): Promise<number> {
-  const response = await supabaseRequest(baseUrl, key, 'collector_runs?select=id', {
+  const data = await supabaseRequest(baseUrl, key, 'collector_runs?select=id', {
     method: 'POST',
     headers: { prefer: 'return=representation' },
     body: JSON.stringify({ started_at: startedAt }),
   });
-  const data: unknown = await response.json();
   if (!Array.isArray(data) || !isRecord(data[0]) || typeof data[0].id !== 'number') {
     throw new Error('Supabase did not return the new collector run id.');
   }
@@ -329,14 +332,7 @@ async function insertObservations(
 
 async function fetchWeather(): Promise<WeatherRow> {
   const observedAt = new Date().toISOString();
-  let response: Response;
-  try {
-    response = await fetch(WEATHER_URL, { signal: AbortSignal.timeout(20_000) });
-  } catch {
-    throw new Error('Open-Meteo request failed due to a network error or timeout.');
-  }
-  if (!response.ok) throw new Error(`Open-Meteo returned HTTP ${response.status}.`);
-  const data: unknown = await response.json();
+  const data = await fetchJson('open-meteo', WEATHER_URL, { signal: AbortSignal.timeout(20_000) });
   if (!isRecord(data) || !isRecord(data.current)) throw new Error('Open-Meteo returned an invalid current-weather response.');
   const current = data.current;
   const asNullableNumber = (value: unknown) =>
@@ -391,7 +387,7 @@ function reportSkippedSegments(chains: ReturnType<typeof buildChains>): { count:
 }
 
 async function run(): Promise<void> {
-  const { dryRun, limit } = parseArgs(process.argv.slice(2));
+  const { dryRun, limit, verbose } = parseArgs(process.argv.slice(2));
   if (!Number.isSafeInteger(MAX_REQUESTS_PER_DAY) || MAX_REQUESTS_PER_DAY < RUNS_PER_DAY) {
     throw new Error(`MAX_REQUESTS_PER_DAY must be at least ${RUNS_PER_DAY} to allow one request per run.`);
   }
@@ -480,6 +476,7 @@ async function run(): Promise<void> {
       requestsUsed += 1;
       return true;
     };
+    const summarizedChains = new Set<number>();
     const outcomes = await mapConcurrent(selectedJobs, 3, async (job): Promise<JobOutcome> => {
       if (dryRun) {
         const result = await fetchFakeRoute(job.groups, runTime);
@@ -487,7 +484,15 @@ async function run(): Promise<void> {
       }
       try {
         const result = await fetchTomTomRoute(job.groups, job.supportingPoints, tomtomKey, reserveRequest);
-        return { job, legs: result.legs, observedAt: result.observedAt };
+        if (verbose && result.summary && !summarizedChains.has(job.chainIndex)) {
+          summarizedChains.add(job.chainIndex);
+          console.log(
+            `Chain ${job.chainIndex + 1} first response summary: legs=${result.summary.legsCount}, ` +
+            `total length=${result.summary.totalLengthMeters.toFixed(1)} m, ` +
+            `total travelTimeInSeconds=${result.summary.totalTravelTimeSeconds}`,
+          );
+        }
+        return { job, legs: result.legs, observedAt: result.observedAt, summary: result.summary };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'TomTom route request failed.';
         failures.push(message);

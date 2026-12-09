@@ -44,6 +44,8 @@ Road segments join the same directional chain when they share a graph node, have
 
 Segments shorter than 400 m remain in the route chain and are sent as their own legs, but are reported as skipped and never recorded. Short-segment travel time is not attributed to a neighboring segment.
 
+Use `npm run collect -- --verbose` to print the first successful TomTom response summary for each chain. Each TomTom request logs its waypoint/supporting-point counts, URL length, and request-body size; oversized requests emit a warning.
+
 ## Future: local roads
 
 Tariq Road and Abul Hasan Isphahani Road appear in `roads.geojson` as `local` roads. The current segment dataset contains only highways and arterials, so these local roads are omitted from the collector priority list until local-road segment support is added.

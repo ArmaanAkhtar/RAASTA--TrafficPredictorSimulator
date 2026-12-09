@@ -11,6 +11,11 @@ export interface RouteResult {
   legs: RouteLegResult[];
   attempts: number;
   observedAt: string;
+  summary?: {
+    legsCount: number;
+    totalLengthMeters: number;
+    totalTravelTimeSeconds: number;
+  };
 }
 
 function stableHash(value: string): number {

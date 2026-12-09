@@ -1,4 +1,5 @@
 import type { RouteLegGroup } from '../chains';
+import { fetchJson, FetchJsonError } from '../http';
 import type { RouteResult } from './fake';
 
 const TOMTOM_ROUTE_URL = 'https://api.tomtom.com/routing/1/calculateRoute';
@@ -54,6 +55,7 @@ export async function fetchTomTomRoute(
   supportingPoints: Array<{ latitude: number; longitude: number }>,
   apiKey: string,
   reserveRequest: () => boolean,
+  verbose = false,
 ): Promise<RouteResult> {
   const first = groups[0];
   if (!first || groups.length === 0) throw new Error('Cannot route an empty segment group.');
@@ -72,48 +74,67 @@ export async function fetchTomTomRoute(
   url.searchParams.set('minDeviationDistance', '0');
   url.searchParams.set('key', apiKey);
 
+  const requestUrl = url.toString();
+  const requestBody = JSON.stringify({ supportingPoints });
+  const requestBodySize = Buffer.byteLength(requestBody);
+
   let attempts = 0;
-  let lastStatus: number | null = null;
+  let lastError: FetchJsonError | null = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (!reserveRequest()) throw new TomTomRequestError('TomTom request budget exhausted.', attempts);
     attempts += 1;
     const requestedAt = new Date().toISOString();
-    let response: Response;
+    console.log(
+      `TomTom request: waypoints=${groups.length + 1}, supportingPoints=${supportingPoints.length}, ` +
+      `URL length=${requestUrl.length}, body=${requestBodySize} bytes`,
+    );
+    if (requestUrl.length > 4000) console.warn(`Warning: TomTom URL is ${requestUrl.length} characters (over 4000).`);
+    if (requestBodySize > 1_000_000) console.warn(`Warning: TomTom body is ${requestBodySize} bytes (over 1 MB).`);
     try {
-      response = await fetch(url, {
+      const data = await fetchJson('tomtom', url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ supportingPoints }),
+        body: requestBody,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-    } catch {
-      if (attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
-        continue;
+      const legs = readLegs(data, groups.length);
+      const summary = legs.reduce(
+        (total, leg) => ({
+          lengthMeters: total.lengthMeters + leg.lengthMeters,
+          travelTimeSeconds: total.travelTimeSeconds + leg.travelTimeSeconds,
+        }),
+        { lengthMeters: 0, travelTimeSeconds: 0 },
+      );
+      if (verbose) {
+        console.log(
+          `TomTom response summary: legs=${legs.length}, total length=${summary.lengthMeters.toFixed(1)} m, ` +
+          `total travelTimeInSeconds=${summary.travelTimeSeconds}`,
+        );
       }
-      throw new TomTomRequestError('TomTom request failed after timeout or network error.', attempts);
-    }
-
-    if (response.ok) {
-      try {
-        return {
-          legs: readLegs(await response.json() as unknown, groups.length),
-          attempts,
-          observedAt: requestedAt,
-        };
-      } catch (error) {
+      return {
+        legs,
+        attempts,
+        observedAt: requestedAt,
+        summary: {
+          legsCount: legs.length,
+          totalLengthMeters: summary.lengthMeters,
+          totalTravelTimeSeconds: summary.travelTimeSeconds,
+        },
+      };
+    } catch (error) {
+      if (!(error instanceof FetchJsonError)) {
         throw new TomTomRequestError(
           error instanceof Error ? error.message : 'TomTom returned an invalid route.',
           attempts,
         );
       }
+      lastError = error;
+      if ((error.status === null || error.status === 429 || error.status >= 500) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+        continue;
+      }
+      throw new TomTomRequestError(error.message, attempts);
     }
-
-    lastStatus = response.status;
-    if (response.status !== 429 && response.status < 500) {
-      throw new TomTomRequestError(`TomTom returned HTTP ${response.status}.`, attempts);
-    }
-    if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
   }
-  throw new TomTomRequestError(`TomTom returned HTTP ${lastStatus ?? 'error'} after retries.`, attempts);
+  throw new TomTomRequestError(lastError?.message ?? 'TomTom request failed after retries.', attempts);
 }

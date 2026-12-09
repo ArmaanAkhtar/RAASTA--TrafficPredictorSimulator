@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Segment } from '../src/lib/types';
+import { fetchJson } from './http';
 
 const SEGMENTS_PATH = path.join(process.cwd(), 'public', 'data', 'segments.json');
 const BATCH_SIZE = 500;
@@ -44,23 +45,17 @@ async function seed(): Promise<void> {
   const serviceKey = requiredEnv('SUPABASE_SERVICE_KEY');
 
   for (let start = 0; start < rows.length; start += BATCH_SIZE) {
-    let response: Response;
-    try {
-      response = await fetch(new URL('/rest/v1/segments?on_conflict=id', baseUrl), {
-        method: 'POST',
-        headers: {
-          apikey: serviceKey,
-          authorization: `Bearer ${serviceKey}`,
-          'content-type': 'application/json',
-          prefer: 'resolution=merge-duplicates,return=minimal',
-        },
-        body: JSON.stringify(rows.slice(start, start + BATCH_SIZE)),
-        signal: AbortSignal.timeout(20_000),
-      });
-    } catch {
-      throw new Error('Supabase segment seed request failed due to a network error or timeout.');
-    }
-    if (!response.ok) throw new Error(`Supabase segment seed returned HTTP ${response.status}.`);
+    await fetchJson('supabase', new URL('/rest/v1/segments?on_conflict=id', baseUrl), {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        authorization: `Bearer ${serviceKey}`,
+        'content-type': 'application/json',
+        prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify(rows.slice(start, start + BATCH_SIZE)),
+      signal: AbortSignal.timeout(20_000),
+    });
     console.log(`Seeded segments: ${Math.min(start + BATCH_SIZE, rows.length)}/${rows.length}`);
   }
 }

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { fetchJson } from './http';
 
 const PAGE_SIZE = 1000;
 const EXPORT_DIR = path.join(process.cwd(), 'data');
@@ -23,22 +24,15 @@ async function exportTable(baseUrl: string, key: string, table: string, columns:
     const url = new URL(`/rest/v1/${table}`, baseUrl);
     url.searchParams.set('select', columns.join(','));
     url.searchParams.set('order', table === 'observations' ? 'id.asc' : 'observed_at.asc');
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        headers: {
-          apikey: key,
-          authorization: `Bearer ${key}`,
-          'range-unit': 'items',
-          range: `${offset}-${offset + PAGE_SIZE - 1}`,
-        },
-        signal: AbortSignal.timeout(20_000),
-      });
-    } catch {
-      throw new Error(`Supabase ${table} export failed due to a network error or timeout.`);
-    }
-    if (!response.ok) throw new Error(`Supabase ${table} export returned HTTP ${response.status}.`);
-    const page: unknown = await response.json();
+    const page = await fetchJson('supabase', url, {
+      headers: {
+        apikey: key,
+        authorization: `Bearer ${key}`,
+        'range-unit': 'items',
+        range: `${offset}-${offset + PAGE_SIZE - 1}`,
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
     if (!Array.isArray(page)) throw new Error(`Supabase ${table} export returned an invalid page.`);
     rows.push(...page.map((row) => {
       if (typeof row !== 'object' || row === null) throw new Error(`Supabase ${table} export returned an invalid row.`);
