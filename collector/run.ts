@@ -293,7 +293,6 @@ async function supabaseRequest(
   return fetchJson('supabase', new URL(`/rest/v1/${resource}`, baseUrl), {
     ...init,
     headers,
-    signal: init.signal ?? AbortSignal.timeout(20_000),
   });
 }
 
@@ -330,7 +329,7 @@ async function insertObservations(
 
 async function fetchWeather(): Promise<WeatherRow> {
   const observedAt = new Date().toISOString();
-  const data = await fetchJson('open-meteo', WEATHER_URL, { signal: AbortSignal.timeout(20_000) });
+  const data = await fetchJson('open-meteo', WEATHER_URL);
   if (!isRecord(data) || !isRecord(data.current)) throw new Error('Open-Meteo returned an invalid current-weather response.');
   const current = data.current;
   const asNullableNumber = (value: unknown) =>

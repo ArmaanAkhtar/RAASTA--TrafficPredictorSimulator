@@ -1,5 +1,8 @@
 const SENSITIVE_QUERY_NAMES = /^(key|api_key|apikey|access_token|token)$/i;
 const SENSITIVE_TEXT_PATTERN = /((?:key|api[_-]?key|apikey|access[_-]?token|authorization)\s*[=:]\s*["']?)[^&\s,"'}]+/gi;
+const REQUEST_TIMEOUT_MS = 20_000;
+const RETRY_DELAYS_MS = [1_000, 3_000, 7_000];
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 export class FetchJsonError extends Error {
   constructor(
@@ -58,6 +61,31 @@ function redactText(text: string, secrets: string[]): string {
   return redacted;
 }
 
+function errorCauseDetails(error: unknown, secrets: string[]): string {
+  const outerMessage = error instanceof Error ? error.message : String(error);
+  const cause = error instanceof Error ? error.cause : undefined;
+  const causeRecord = typeof cause === 'object' && cause !== null
+    ? cause as Record<string, unknown>
+    : {};
+  const field = (name: string): string => {
+    const value = causeRecord[name];
+    if (typeof value !== 'string' && typeof value !== 'number') return '(none)';
+    return redactText(String(value), secrets);
+  };
+  return redactText(outerMessage, secrets) +
+    `; cause name=${field('name')}, code=${field('code')}, message=${field('message')}, ` +
+    `errno=${field('errno')}, syscall=${field('syscall')}, hostname=${field('hostname')}`;
+}
+
+function requestSignal(signal?: AbortSignal | null): AbortSignal {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+function retryDelay(delayMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
 function errorMessage(
   label: string,
   status: number | string,
@@ -81,57 +109,98 @@ function errorMessage(
 }
 
 /** Fetch and parse JSON without exposing query/API keys in diagnostic errors. */
-export async function fetchJson(label: 'tomtom' | 'supabase' | 'open-meteo', url: string | URL | Request, init: RequestInit = {}): Promise<unknown> {
+export async function fetchJson(
+  label: 'tomtom' | 'supabase' | 'open-meteo',
+  url: string | URL | Request,
+  init: RequestInit = {},
+  options: { onRetry?: () => boolean } = {},
+): Promise<unknown> {
   const rawUrl = requestUrlString(url);
   const method = requestMethod(init);
   const bodySize = requestBodySize(init.body);
   const secrets = sensitiveValues(rawUrl, init);
   const safeUrl = redactUrl(rawUrl, secrets);
-  let response: Response;
-  try {
-    response = await fetch(url, init);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : 'network error';
-    throw new FetchJsonError(errorMessage(
-      label,
-      'unavailable',
-      redactText(detail, secrets),
-      '(unavailable)',
-      safeUrl,
-      method,
-      bodySize,
-      '(no response body)',
-    ), null);
-  }
+  const suppliedSignal = init.signal ?? (url instanceof Request ? url.signal : undefined);
+  for (let attempt = 0; ; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...init,
+        signal: requestSignal(suppliedSignal),
+      });
+    } catch (error) {
+      const requestError = new FetchJsonError(errorMessage(
+        label,
+        'unavailable',
+        errorCauseDetails(error, secrets),
+        '(unavailable)',
+        safeUrl,
+        method,
+        bodySize,
+        '(no response body)',
+      ), null);
+      if (attempt >= RETRY_DELAYS_MS.length) throw requestError;
+      if (options.onRetry && !options.onRetry()) throw requestError;
+      console.warn(`${label} retry ${attempt + 1}/${RETRY_DELAYS_MS.length} after network failure.`);
+      await retryDelay(RETRY_DELAYS_MS[attempt]!);
+      continue;
+    }
 
-  const responseBody = await response.text();
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!response.ok) {
-    throw new FetchJsonError(errorMessage(
-      label,
-      response.status,
-      redactText(response.statusText, secrets),
-      contentType,
-      safeUrl,
-      method,
-      bodySize,
-      redactText(responseBody, secrets),
-    ), response.status);
-  }
-  if (!responseBody.trim()) return undefined;
+    let responseBody: string;
+    try {
+      responseBody = await response.text();
+    } catch (error) {
+      const requestError = new FetchJsonError(errorMessage(
+        label,
+        'unavailable',
+        errorCauseDetails(error, secrets),
+        '(unavailable)',
+        safeUrl,
+        method,
+        bodySize,
+        '(response body could not be read)',
+      ), null);
+      if (attempt >= RETRY_DELAYS_MS.length) throw requestError;
+      if (options.onRetry && !options.onRetry()) throw requestError;
+      console.warn(`${label} retry ${attempt + 1}/${RETRY_DELAYS_MS.length} after network failure.`);
+      await retryDelay(RETRY_DELAYS_MS[attempt]!);
+      continue;
+    }
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!response.ok) {
+      const requestError = new FetchJsonError(errorMessage(
+        label,
+        response.status,
+        redactText(response.statusText, secrets),
+        contentType,
+        safeUrl,
+        method,
+        bodySize,
+        redactText(responseBody, secrets),
+      ), response.status);
+      if (!RETRYABLE_STATUSES.has(response.status) || attempt >= RETRY_DELAYS_MS.length) {
+        throw requestError;
+      }
+      if (options.onRetry && !options.onRetry()) throw requestError;
+      console.warn(`${label} retry ${attempt + 1}/${RETRY_DELAYS_MS.length} after HTTP ${response.status}.`);
+      await retryDelay(RETRY_DELAYS_MS[attempt]!);
+      continue;
+    }
+    if (!responseBody.trim()) return undefined;
 
-  try {
-    return JSON.parse(responseBody) as unknown;
-  } catch {
-    throw new FetchJsonError(errorMessage(
-      label,
-      response.status,
-      redactText(response.statusText, secrets),
-      contentType,
-      safeUrl,
-      method,
-      bodySize,
-      redactText(responseBody, secrets),
-    ), response.status);
+    try {
+      return JSON.parse(responseBody) as unknown;
+    } catch {
+      throw new FetchJsonError(errorMessage(
+        label,
+        response.status,
+        redactText(response.statusText, secrets),
+        contentType,
+        safeUrl,
+        method,
+        bodySize,
+        redactText(responseBody, secrets),
+      ), response.status);
+    }
   }
 }

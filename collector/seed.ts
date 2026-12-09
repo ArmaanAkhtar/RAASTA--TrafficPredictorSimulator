@@ -54,7 +54,6 @@ async function seed(): Promise<void> {
         prefer: 'resolution=merge-duplicates,return=minimal',
       },
       body: JSON.stringify(rows.slice(start, start + BATCH_SIZE)),
-      signal: AbortSignal.timeout(20_000),
     });
     console.log(`Seeded segments: ${Math.min(start + BATCH_SIZE, rows.length)}/${rows.length}`);
   }

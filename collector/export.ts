@@ -31,7 +31,6 @@ async function exportTable(baseUrl: string, key: string, table: string, columns:
         'range-unit': 'items',
         range: `${offset}-${offset + PAGE_SIZE - 1}`,
       },
-      signal: AbortSignal.timeout(20_000),
     });
     if (!Array.isArray(page)) throw new Error(`Supabase ${table} export returned an invalid page.`);
     rows.push(...page.map((row) => {

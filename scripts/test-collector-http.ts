@@ -19,11 +19,15 @@ async function run(): Promise<void> {
     report('Valid JSON response parses through fetchJson', typeof parsed === 'object' && parsed !== null && 'ok' in parsed);
 
     const secret = 'never-print-this-key';
-    globalThis.fetch = async () => new Response(`<!DOCTYPE html> key=${secret} ${secret}`, {
-      status: 502,
-      statusText: 'Bad Gateway',
-      headers: { 'content-type': 'text/html; charset=utf-8' },
-    });
+    let badRequestCalls = 0;
+    globalThis.fetch = async () => {
+      badRequestCalls += 1;
+      return new Response(`<!DOCTYPE html> key=${secret} ${secret}`, {
+        status: 400,
+        statusText: 'Bad Request',
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    };
     let diagnostic = '';
     try {
       await fetchJson('tomtom', `https://example.test/route?key=${secret}`, {
@@ -35,12 +39,13 @@ async function run(): Promise<void> {
     }
     report(
       'HTTP error diagnostic includes request context and redacts keys',
-      diagnostic.includes('tomtom') && diagnostic.includes('HTTP status: 502') &&
-        diagnostic.includes('Bad Gateway') && diagnostic.includes('text/html') &&
+      diagnostic.includes('tomtom') && diagnostic.includes('HTTP status: 400') &&
+        diagnostic.includes('Bad Request') && diagnostic.includes('text/html') &&
         diagnostic.includes('https://example.test/route?key=***') &&
         diagnostic.includes('method: POST') && diagnostic.includes('request body size: 15 bytes') &&
-        diagnostic.includes('first 400 chars') && !diagnostic.includes(secret),
+        diagnostic.includes('first 400 chars') && !diagnostic.includes(secret) && badRequestCalls === 1,
     );
+    report('HTTP 400 is not retried', badRequestCalls === 1);
 
     const serviceKey = 'supabase-service-key-never-print';
     globalThis.fetch = async () => new Response(`{"error":"${serviceKey}"}`, {
@@ -86,6 +91,86 @@ async function run(): Promise<void> {
     globalThis.fetch = async () => new Response(null, { status: 204 });
     const empty = await fetchJson('supabase', 'https://example.test/rest/v1/rows', { method: 'POST' });
     report('Empty successful Supabase response is accepted', empty === undefined);
+
+    const networkSecret = 'cause-secret-never-print';
+    const networkFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: {
+        name: 'Error',
+        code: 'ECONNRESET',
+        message: `connect failed key=${networkSecret}`,
+        errno: -4077,
+        syscall: 'connect',
+        hostname: 'database.example.test',
+      },
+    });
+    let causeDiagnostic = '';
+    globalThis.fetch = async () => {
+      throw networkFailure;
+    };
+    try {
+      await fetchJson('supabase', `https://example.test/rows?key=${networkSecret}`, {}, { onRetry: () => false });
+    } catch (error) {
+      causeDiagnostic = error instanceof Error ? error.message : String(error);
+    }
+    report(
+      'Network failure diagnostic includes redacted cause details',
+      causeDiagnostic.includes('fetch failed') &&
+        causeDiagnostic.includes('cause name=Error') &&
+        causeDiagnostic.includes('code=ECONNRESET') &&
+        causeDiagnostic.includes('errno=-4077') &&
+        causeDiagnostic.includes('syscall=connect') &&
+        causeDiagnostic.includes('hostname=database.example.test') &&
+        causeDiagnostic.includes('URL: https://example.test/rows?key=***') &&
+        !causeDiagnostic.includes(networkSecret),
+    );
+
+    let retryCalls = 0;
+    const requestTimeouts: boolean[] = [];
+    const retryLogs: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => retryLogs.push(String(message));
+    globalThis.fetch = async (_input, init) => {
+      retryCalls += 1;
+      requestTimeouts.push(init?.signal instanceof AbortSignal);
+      if (retryCalls === 1) return new Response('temporary', { status: 503 });
+      return new Response('{"ok":true}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    try {
+      const retried = await fetchJson('open-meteo', 'https://example.test/weather');
+      report(
+        'Retryable HTTP failures retry with per-attempt timeout',
+        retryCalls === 2 && retryLogs.some((message) => message.includes('open-meteo retry 1/3')) &&
+          requestTimeouts.every(Boolean) &&
+          typeof retried === 'object' && retried !== null && 'ok' in retried,
+      );
+    } finally {
+      console.warn = originalWarn;
+    }
+
+    let networkRetryCalls = 0;
+    const networkRetryLogs: string[] = [];
+    console.warn = (message?: unknown) => networkRetryLogs.push(String(message));
+    globalThis.fetch = async () => {
+      networkRetryCalls += 1;
+      if (networkRetryCalls === 1) throw new TypeError('fetch failed');
+      return new Response('{"ok":true}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    try {
+      const retried = await fetchJson('supabase', 'https://example.test/rows');
+      report(
+        'Network-level failures are retried',
+        networkRetryCalls === 2 && networkRetryLogs.some((message) => message.includes('supabase retry 1/3')) &&
+          typeof retried === 'object' && retried !== null && 'ok' in retried,
+      );
+    } finally {
+      console.warn = originalWarn;
+    }
 
     let tomtomUrl: URL | null = null;
     let tomtomBody: unknown;

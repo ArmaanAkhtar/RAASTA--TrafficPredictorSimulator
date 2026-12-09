@@ -4,7 +4,6 @@ import type { RouteProgressPoint } from '../progress';
 import type { RouteResult } from './fake';
 
 const TOMTOM_ROUTE_URL = 'https://api.tomtom.com/routing/1/calculateRoute';
-const REQUEST_TIMEOUT_MS = 20_000;
 const MAX_SUPPORTING_POINTS = 1000;
 
 interface TomTomSummary {
@@ -140,12 +139,7 @@ export async function fetchTomTomRoute(
   const requestBody = JSON.stringify({ supportingPoints: routePoints });
   const requestBodySize = Buffer.byteLength(requestBody);
 
-  let attempts = 0;
-  let lastError: FetchJsonError | null = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (!reserveRequest()) throw new TomTomRequestError('TomTom request budget exhausted.', attempts);
-    attempts += 1;
-    const requestedAt = new Date().toISOString();
+  const logRequest = () => {
     if (diagnose) {
       console.log(
         `TomTom request: waypoints=2, supportingPoints=${routePoints.length}, ` +
@@ -154,39 +148,43 @@ export async function fetchTomTomRoute(
     }
     if (requestUrl.length > 4000) console.warn(`Warning: TomTom URL is ${requestUrl.length} characters (over 4000).`);
     if (requestBodySize > 1_000_000) console.warn(`Warning: TomTom body is ${requestBodySize} bytes (over 1 MB).`);
-    try {
-      const data = await fetchJson('tomtom', url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: requestBody,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      const route = readRoute(data);
-      return {
-        progress: route.progress,
-        attempts,
-        observedAt: requestedAt,
-        summary: {
-          legsCount: groups.length,
-          totalLengthMeters: route.lengthMeters,
-          totalTravelTimeSeconds: route.travelTimeSeconds,
-          noTrafficTravelTimeSeconds: route.noTrafficTravelTimeSeconds,
-        },
-      };
-    } catch (error) {
-      if (!(error instanceof FetchJsonError)) {
-        throw new TomTomRequestError(
-          error instanceof Error ? error.message : 'TomTom returned an invalid route.',
-          attempts,
-        );
-      }
-      lastError = error;
-      if ((error.status === null || error.status === 429 || error.status >= 500) && attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
-        continue;
-      }
+  };
+  if (!reserveRequest()) throw new TomTomRequestError('TomTom request budget exhausted.', 0);
+  let attempts = 1;
+  const requestedAt = new Date().toISOString();
+  logRequest();
+  try {
+    const data = await fetchJson('tomtom', url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: requestBody,
+    }, {
+      onRetry: () => {
+        if (!reserveRequest()) return false;
+        attempts += 1;
+        logRequest();
+        return true;
+      },
+    });
+    const route = readRoute(data);
+    return {
+      progress: route.progress,
+      attempts,
+      observedAt: requestedAt,
+      summary: {
+        legsCount: groups.length,
+        totalLengthMeters: route.lengthMeters,
+        totalTravelTimeSeconds: route.travelTimeSeconds,
+        noTrafficTravelTimeSeconds: route.noTrafficTravelTimeSeconds,
+      },
+    };
+  } catch (error) {
+    if (error instanceof FetchJsonError) {
       throw new TomTomRequestError(error.message, attempts);
     }
+    throw new TomTomRequestError(
+      error instanceof Error ? error.message : 'TomTom returned an invalid route.',
+      attempts,
+    );
   }
-  throw new TomTomRequestError(lastError?.message ?? 'TomTom request failed after retries.', attempts);
 }
