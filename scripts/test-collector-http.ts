@@ -174,16 +174,24 @@ async function run(): Promise<void> {
 
     let tomtomUrl: URL | null = null;
     let tomtomBody: unknown;
+    let tomtomResponseLog = '';
+    const originalLog = console.log;
+    console.log = (message?: unknown) => {
+      tomtomResponseLog += `${String(message)}\n`;
+    };
     globalThis.fetch = async (input, init) => {
       tomtomUrl = new URL(input instanceof Request ? input.url : input.toString());
       tomtomBody = JSON.parse(String(init?.body)) as unknown;
       return new Response(JSON.stringify({
         routes: [{
           summary: { lengthInMeters: 100, travelTimeInSeconds: 20, noTrafficTravelTimeInSeconds: 15 },
-          progress: [
-            { point: { latitude: 24.86, longitude: 67 }, distanceInMeters: 0, travelTimeInSeconds: 0 },
-            { point: { latitude: 24.861, longitude: 67.001 }, distanceInMeters: 100, travelTimeInSeconds: 20 },
-          ],
+          legs: [{
+            points: [
+              { latitude: 24.86, longitude: 67 },
+              { latitude: 24.861, longitude: 67.001 },
+            ],
+          }],
+          progress: [{ pointIndex: 1, travelTimeInSeconds: 20, apiKey: 'test-key-not-logged' }],
         }],
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
@@ -195,10 +203,14 @@ async function run(): Promise<void> {
       lengthM: 100,
       geometry: [],
     };
-    await fetchTomTomRoute([group], [
-      { latitude: 24.86, longitude: 67 },
-      { latitude: 24.861, longitude: 67.001 },
-    ], 'test-key-not-logged', () => true);
+    try {
+      await fetchTomTomRoute([group], [
+        { latitude: 24.86, longitude: 67 },
+        { latitude: 24.861, longitude: 67.001 },
+      ], 'test-key-not-logged', () => true, false, true);
+    } finally {
+      console.log = originalLog;
+    }
     const bodyKeys = typeof tomtomBody === 'object' && tomtomBody !== null
       ? Object.keys(tomtomBody)
       : [];
@@ -206,6 +218,14 @@ async function run(): Promise<void> {
       'TomTom request keeps minDeviationDistance in URL and sends only supportingPoints in JSON body',
       tomtomUrl?.searchParams.get('minDeviationDistance') === '0' &&
         JSON.stringify(bodyKeys) === '["supportingPoints"]',
+    );
+    report(
+      'Verbose TomTom output includes route structure and redacts keys',
+      tomtomResponseLog.includes('routeKeys=') &&
+        tomtomResponseLog.includes('progressEntries=1') &&
+        tomtomResponseLog.includes('routePoints=2') &&
+        tomtomResponseLog.includes('firstProgressEntries=') &&
+        !tomtomResponseLog.includes('test-key-not-logged'),
     );
   } finally {
     globalThis.fetch = originalFetch;

@@ -75,11 +75,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; verbose: boolean; diagnose: boolean } {
+function parseArgs(args: string[]): {
+  dryRun: boolean;
+  limit: number | null;
+  verbose: boolean;
+  diagnose: boolean;
+  saveSample: boolean;
+} {
   let dryRun = false;
   let limit: number | null = null;
   let verbose = false;
   let diagnose = false;
+  let saveSample = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--dry-run') {
@@ -88,6 +95,8 @@ function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; ver
       verbose = true;
     } else if (arg === '--diagnose') {
       diagnose = true;
+    } else if (arg === '--save-sample') {
+      saveSample = true;
     } else if (arg === '--limit') {
       const value = Number(args[index + 1]);
       if (!Number.isSafeInteger(value) || value < 1) throw new Error('--limit requires a positive integer.');
@@ -97,7 +106,7 @@ function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; ver
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { dryRun, limit, verbose, diagnose };
+  return { dryRun, limit, verbose, diagnose, saveSample };
 }
 
 function loadSegments(): Segment[] {
@@ -405,7 +414,7 @@ function reportSkippedSegments(
 }
 
 async function run(): Promise<void> {
-  const { dryRun, limit, verbose, diagnose } = parseArgs(process.argv.slice(2));
+  const { dryRun, limit, verbose, diagnose, saveSample } = parseArgs(process.argv.slice(2));
   if (!Number.isSafeInteger(MAX_REQUESTS_PER_DAY) || MAX_REQUESTS_PER_DAY < RUNS_PER_DAY) {
     throw new Error(`MAX_REQUESTS_PER_DAY must be at least ${RUNS_PER_DAY} to allow one request per run.`);
   }
@@ -504,13 +513,34 @@ async function run(): Promise<void> {
       return true;
     };
     const summarizedChains = new Set<number>();
+    let sampleSaved = false;
+    const saveTomTomSample = (data: unknown) => {
+      if (sampleSaved) return;
+      const fixtureDirectory = path.join(ROOT, 'collector', 'fixtures');
+      fs.mkdirSync(fixtureDirectory, { recursive: true });
+      fs.writeFileSync(
+        path.join(fixtureDirectory, 'tomtom-sample.json'),
+        `${JSON.stringify(data, null, 2)}\n`,
+        'utf8',
+      );
+      sampleSaved = true;
+      console.log('Saved a redacted TomTom response to collector/fixtures/tomtom-sample.json.');
+    };
     const outcomes = await mapConcurrent(selectedJobs, 3, async (job): Promise<JobOutcome> => {
       if (dryRun) {
         const result = await fetchFakeRoute(job.groups, runTime);
         return { job, progress: result.progress, observedAt: result.observedAt, summary: result.summary };
       }
       try {
-        const result = await fetchTomTomRoute(job.groups, job.supportingPoints, tomtomKey, reserveRequest, diagnose);
+        const result = await fetchTomTomRoute(
+          job.groups,
+          job.supportingPoints,
+          tomtomKey,
+          reserveRequest,
+          diagnose,
+          verbose,
+          saveSample ? saveTomTomSample : undefined,
+        );
         if (verbose && result.summary && !summarizedChains.has(job.chainIndex)) {
           summarizedChains.add(job.chainIndex);
           console.log(

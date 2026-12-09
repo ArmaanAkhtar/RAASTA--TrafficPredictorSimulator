@@ -1,5 +1,6 @@
 import type { RouteLegGroup } from '../chains';
 import type { RouteProgressPoint } from '../progress';
+import { parseTomTomRoute } from './tomtom';
 
 export interface RouteResult {
   progress: RouteProgressPoint[];
@@ -27,14 +28,12 @@ export async function fetchFakeRoute(groups: RouteLegGroup[], observedAt = new D
   const first = groups[0];
   if (!first) throw new Error('Cannot create a fake route for an empty segment group.');
 
-  const progress: RouteProgressPoint[] = [{
-    point: { latitude: first.fromLatLon[0], longitude: first.fromLatLon[1] },
-    distanceInMeters: 0,
-    travelTimeInSeconds: 0,
-  }];
+  const points = [{ latitude: first.fromLatLon[0], longitude: first.fromLatLon[1] }];
+  const progress: Array<{ pointIndex: number; distanceInMeters?: number; travelTimeInSeconds?: number }> = [];
   let totalLengthMeters = 0;
   let totalTravelTimeSeconds = 0;
   let noTrafficTravelTimeSeconds = 0;
+  let pointIndex = 0;
   for (const group of groups) {
     const seed = group.recordSegment?.id ?? group.segments[0]?.id ??
       `${group.fromLatLon.join(',')}:${group.toLatLon.join(',')}`;
@@ -45,21 +44,33 @@ export async function fetchFakeRoute(groups: RouteLegGroup[], observedAt = new D
     totalLengthMeters += group.lengthM;
     noTrafficTravelTimeSeconds += noTrafficSeconds;
     totalTravelTimeSeconds += travelTimeSeconds;
-    progress.push({
-      point: { latitude: group.toLatLon[0], longitude: group.toLatLon[1] },
-      distanceInMeters: totalLengthMeters,
-      travelTimeInSeconds: totalTravelTimeSeconds,
-    });
+    points.push({ latitude: group.toLatLon[0], longitude: group.toLatLon[1] });
+    pointIndex += 1;
+    progress.push(pointIndex % 2 === 0
+      ? { pointIndex, travelTimeInSeconds: totalTravelTimeSeconds }
+      : { pointIndex, distanceInMeters: totalLengthMeters });
   }
+
+  const route = parseTomTomRoute({
+    routes: [{
+      summary: {
+        lengthInMeters: totalLengthMeters,
+        travelTimeInSeconds: totalTravelTimeSeconds,
+        noTrafficTravelTimeInSeconds: noTrafficTravelTimeSeconds,
+      },
+      legs: [{ points }],
+      progress,
+    }],
+  });
   return {
-    progress,
+    progress: route.progress,
     attempts: 0,
     observedAt: observedAt.toISOString(),
     summary: {
       legsCount: groups.length,
-      totalLengthMeters,
-      totalTravelTimeSeconds,
-      noTrafficTravelTimeSeconds,
+      totalLengthMeters: route.lengthMeters,
+      totalTravelTimeSeconds: route.travelTimeSeconds,
+      noTrafficTravelTimeSeconds: route.noTrafficTravelTimeSeconds,
     },
   };
 }

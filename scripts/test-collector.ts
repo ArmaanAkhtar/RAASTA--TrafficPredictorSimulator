@@ -1,5 +1,8 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { buildChains, groupChainSegments } from '../collector/chains';
 import { splitProgressMeasurements, type RouteProgressPoint } from '../collector/progress';
+import { parseTomTomRoute } from '../collector/providers/tomtom';
 import type { Segment } from '../src/lib/types';
 
 function makeSegment(id: string, start: number, end: number, lengthM: number, dir: Segment['dir'] = 'A'): Segment {
@@ -152,6 +155,51 @@ report(
   boundaryCheck('within-40m', withinLimitOffset).skipped === false &&
     boundaryCheck('beyond-40m', beyondLimitOffset).skipped === true,
 );
+
+const sparseTomTomProgress = parseTomTomRoute({
+  routes: [{
+    summary: {
+      lengthInMeters: 400,
+      travelTimeInSeconds: 40,
+      noTrafficTravelTimeInSeconds: 30,
+    },
+    legs: [{
+      points: Array.from({ length: 5 }, (_, index) => ({
+        latitude: 24.86 + index * 0.001,
+        longitude: 67,
+      })),
+    }],
+    progress: [
+      { pointIndex: 1, travelTimeInSeconds: 10 },
+      { pointIndex: 3, distanceInMeters: 300 },
+    ],
+  }],
+});
+const near = (actual: number | undefined, expected: number) =>
+  actual !== undefined && Math.abs(actual - expected) < 0.1;
+report(
+  'Sparse TomTom progress interpolates time by geometry distance and uses summary endpoints',
+  sparseTomTomProgress.progress.length === 5 &&
+    sparseTomTomProgress.progress[0]?.distanceInMeters === 0 &&
+    sparseTomTomProgress.progress[0]?.travelTimeInSeconds === 0 &&
+    near(sparseTomTomProgress.progress[1]?.travelTimeInSeconds, 10) &&
+    near(sparseTomTomProgress.progress[2]?.travelTimeInSeconds, 20) &&
+    near(sparseTomTomProgress.progress[3]?.travelTimeInSeconds, 30) &&
+    sparseTomTomProgress.progress[4]?.distanceInMeters === 400 &&
+    sparseTomTomProgress.progress[4]?.travelTimeInSeconds === 40,
+);
+
+const tomtomFixturePath = path.join(process.cwd(), 'collector', 'fixtures', 'tomtom-sample.json');
+if (fs.existsSync(tomtomFixturePath)) {
+  let fixtureParsed = false;
+  try {
+    const fixture: unknown = JSON.parse(fs.readFileSync(tomtomFixturePath, 'utf8'));
+    fixtureParsed = parseTomTomRoute(fixture).progress.length >= 2;
+  } catch {
+    fixtureParsed = false;
+  }
+  report('Saved TomTom sample fixture parses when present', fixtureParsed);
+}
 
 console.log(`${failures === 0 ? 'All collector checks passed.' : `${failures} collector check(s) failed.`}`);
 if (failures > 0) process.exitCode = 1;

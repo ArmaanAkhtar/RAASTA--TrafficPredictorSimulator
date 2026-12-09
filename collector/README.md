@@ -44,7 +44,7 @@ Road segments join the same directional chain when they share a graph node, have
 
 Each chain is requested with only its origin and destination in the TomTom URL. Supporting points follow the chain's reconstructed road geometry. TomTom's cumulative progress is split at the nearest route points to each segment boundary; a boundary farther than 40 m causes that segment's row to be skipped. Segments shorter than 400 m remain in the route and do not break a chain, but never receive their own observation. Their travel time is not attributed to a neighboring segment.
 
-Use `npm run collect -- --diagnose` for chain diagnostics, similar-road candidates, skipped short segments, and per-request sizes. Use `npm run collect -- --verbose` to print the first successful TomTom response summary for each chain.
+Use `npm run collect -- --diagnose` for chain diagnostics, similar-road candidates, skipped short segments, and per-request sizes. Use `npm run collect -- --verbose` to print the TomTom response structure and sample progress entries. When troubleshooting a real response, add `--save-sample` to save one redacted response to `collector/fixtures/tomtom-sample.json`; this flag has no effect in dry-run mode.
 
 Per-segment free-flow time is currently approximate: the chain's TomTom no-traffic time is apportioned by each segment's share of route distance. This will later be replaced with estimates from night-time observations.
 
