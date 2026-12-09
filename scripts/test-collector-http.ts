@@ -1,4 +1,6 @@
 import { fetchJson } from '../collector/http';
+import { fetchTomTomRoute } from '../collector/providers/tomtom';
+import type { RouteLegGroup } from '../collector/chains';
 
 let failures = 0;
 function report(name: string, passed: boolean): void {
@@ -84,6 +86,42 @@ async function run(): Promise<void> {
     globalThis.fetch = async () => new Response(null, { status: 204 });
     const empty = await fetchJson('supabase', 'https://example.test/rest/v1/rows', { method: 'POST' });
     report('Empty successful Supabase response is accepted', empty === undefined);
+
+    let tomtomUrl: URL | null = null;
+    let tomtomBody: unknown;
+    globalThis.fetch = async (input, init) => {
+      tomtomUrl = new URL(input instanceof Request ? input.url : input.toString());
+      tomtomBody = JSON.parse(String(init?.body)) as unknown;
+      return new Response(JSON.stringify({
+        routes: [{
+          summary: { lengthInMeters: 100, travelTimeInSeconds: 20, noTrafficTravelTimeInSeconds: 15 },
+          progress: [
+            { point: { latitude: 24.86, longitude: 67 }, distanceInMeters: 0, travelTimeInSeconds: 0 },
+            { point: { latitude: 24.861, longitude: 67.001 }, distanceInMeters: 100, travelTimeInSeconds: 20 },
+          ],
+        }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const group: RouteLegGroup = {
+      segments: [],
+      recordSegment: null,
+      fromLatLon: [24.86, 67],
+      toLatLon: [24.861, 67.001],
+      lengthM: 100,
+      geometry: [],
+    };
+    await fetchTomTomRoute([group], [
+      { latitude: 24.86, longitude: 67 },
+      { latitude: 24.861, longitude: 67.001 },
+    ], 'test-key-not-logged', () => true);
+    const bodyKeys = typeof tomtomBody === 'object' && tomtomBody !== null
+      ? Object.keys(tomtomBody)
+      : [];
+    report(
+      'TomTom request keeps minDeviationDistance in URL and sends only supportingPoints in JSON body',
+      tomtomUrl?.searchParams.get('minDeviationDistance') === '0' &&
+        JSON.stringify(bodyKeys) === '["supportingPoints"]',
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

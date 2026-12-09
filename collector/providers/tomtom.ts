@@ -137,7 +137,7 @@ export async function fetchTomTomRoute(
     );
   }
   const requestUrl = url.toString();
-  const requestBody = JSON.stringify({ supportingPoints: routePoints, minDeviationDistance: 0 });
+  const requestBody = JSON.stringify({ supportingPoints: routePoints });
   const requestBodySize = Buffer.byteLength(requestBody);
 
   let attempts = 0;
