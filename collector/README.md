@@ -40,7 +40,13 @@ This collector requests current TomTom travel times for selected directed road s
 
 The default `MAX_REQUESTS_PER_DAY` is 2,200, allowing at most `floor(2200 / 72) = 30` requests per scheduled run. When there are more route requests, each run rotates over a different subset. You can set `MAX_REQUESTS_PER_DAY` in the workflow environment if you intentionally need a different cap. TomTom transient 429/5xx errors and timeouts are retried twice; concurrent route calls are capped at three.
 
-Segments shorter than 400 m are reported as skipped. If one is joined to a neighboring segment to avoid an extra route waypoint, that combined route leg is not recorded for either segment; a combined measurement is never attributed to only one segment.
+Road segments join the same directional chain when they share a graph node, have endpoints within 50 m, or a directed same-road/slip-road path of at most 300 m connects them. The Karachi - Hyderabad Motorway is limited to segments within 25 km of the city centre.
+
+Segments shorter than 400 m remain in the route chain and are sent as their own legs, but are reported as skipped and never recorded. Short-segment travel time is not attributed to a neighboring segment.
+
+## Future: local roads
+
+Tariq Road and Abul Hasan Isphahani Road appear in `roads.geojson` as `local` roads. The current segment dataset contains only highways and arterials, so these local roads are omitted from the collector priority list until local-road segment support is added.
 
 ## Useful SQL
 

@@ -55,15 +55,12 @@ export async function fetchTomTomRoute(
   apiKey: string,
   reserveRequest: () => boolean,
 ): Promise<RouteResult> {
-  const first = groups[0]?.segments[0];
+  const first = groups[0];
   if (!first || groups.length === 0) throw new Error('Cannot route an empty segment group.');
 
   const locationPath = [
     `${first.fromLatLon[0]},${first.fromLatLon[1]}`,
-    ...groups.map((group) => {
-      const segment = group.segments[group.segments.length - 1]!;
-      return `${segment.toLatLon[0]},${segment.toLatLon[1]}`;
-    }),
+    ...groups.map((group) => `${group.toLatLon[0]},${group.toLatLon[1]}`),
   ].join(':');
 
   const url = new URL(`${TOMTOM_ROUTE_URL}/${locationPath}/json`);

@@ -25,10 +25,11 @@ export async function fetchFakeRoute(groups: RouteLegGroup[], observedAt = new D
   const hour = observedAt.getUTCHours();
   const rushFactor = hour >= 6 && hour <= 10 || hour >= 13 && hour <= 16 || hour >= 17 && hour <= 20 ? 1.65 : 1.25;
   const legs = groups.map((group) => {
-    const segment = group.recordSegment ?? group.segments[0]!;
-    const lengthMeters = group.segments.reduce((sum, item) => sum + item.lengthM, 0);
-    const variation = 0.9 + (stableHash(segment.id) % 21) / 100;
-    const freeFlowSpeedMps = 10 + (stableHash(`${segment.id}:speed`) % 51) / 10;
+    const segment = group.recordSegment ?? group.segments[0];
+    const seed = segment?.id ?? `${group.fromLatLon.join(',')}:${group.toLatLon.join(',')}`;
+    const lengthMeters = group.lengthM;
+    const variation = 0.9 + (stableHash(seed) % 21) / 100;
+    const freeFlowSpeedMps = 10 + (stableHash(`${seed}:speed`) % 51) / 10;
     const noTrafficSeconds = Math.round(lengthMeters / freeFlowSpeedMps);
     const travelTimeSeconds = Math.round(noTrafficSeconds * rushFactor * variation);
     return {

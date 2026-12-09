@@ -4,8 +4,16 @@ import { pathToFileURL } from 'node:url';
 import { canonicalRoadName } from '../src/lib/roadNames';
 import { parseRoadGraphBinary, type DirectedGraph } from '../src/lib/roadGraph';
 import type { Segment } from '../src/lib/types';
-import { buildChains, groupChainSegments, splitLegGroups, type RouteLegGroup } from './chains';
-import { joinGeometries, segmentGeometry, thinPoints, toLatLon } from './geometry';
+import {
+  buildChains,
+  buildEndpointChains,
+  groupChainSegments,
+  routeGeometryForGroups,
+  splitLegGroups,
+  type RoadChain,
+  type RouteLegGroup,
+} from './chains';
+import { segmentGeometry, thinPoints, toLatLon } from './geometry';
 import { fetchFakeRoute, type RouteLegResult } from './providers/fake';
 import { fetchTomTomRoute } from './providers/tomtom';
 
@@ -50,6 +58,17 @@ interface JobOutcome {
   error?: string;
 }
 
+interface RoadFeature {
+  id?: string;
+  name?: string;
+  type?: string;
+  lengthM?: number;
+}
+
+interface RoadFeatureCollection {
+  features?: Array<{ properties?: RoadFeature }>;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -79,6 +98,37 @@ function loadSegments(): Segment[] {
   return parsed as Segment[];
 }
 
+function normalizeRoadName(name: string): string {
+  return canonicalRoadName(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function findRoadCandidates(requestedNames: string[]): void {
+  const parsed: unknown = JSON.parse(fs.readFileSync(path.join(ROOT, 'public', 'data', 'roads.geojson'), 'utf8'));
+  if (!isRecord(parsed) || !Array.isArray(parsed.features)) throw new Error('roads.geojson must contain a FeatureCollection.');
+  const features = (parsed as RoadFeatureCollection).features ?? [];
+  for (const requested of requestedNames) {
+    const requestedTokens = (normalizeRoadName(requested).match(/[a-z]{4,}/g) ?? [])
+      .filter((token) => !['road', 'highway', 'main', 'sir', 'shah'].includes(token));
+    const candidates = features.flatMap((feature) => {
+      const road = feature.properties;
+      if (!road?.name) return [];
+      const key = normalizeRoadName(road.name);
+      if (!key) return [];
+      const tokenMatches = requestedTokens.filter((token) => key.includes(token)).length;
+      const motorwayAlias = requested === 'Super Highway' && key.includes('hyderabad');
+      return tokenMatches > 0 || motorwayAlias ? [road] : [];
+    });
+    console.log(`Similar roads to "${requested}":`);
+    if (!candidates.length) {
+      console.log('  no candidates in roads.geojson');
+      continue;
+    }
+    for (const road of candidates) {
+      console.log(`  ${road.name} | ${road.type ?? 'unknown'} | ${typeof road.lengthM === 'number' ? `${road.lengthM} m` : 'length unknown'}`);
+    }
+  }
+}
+
 function loadGraph(): DirectedGraph {
   const buffer = fs.readFileSync(GRAPH_PATH);
   const graph = parseRoadGraphBinary(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength));
@@ -90,16 +140,16 @@ function makeRouteJobs(chains: ReturnType<typeof buildChains>, graph: DirectedGr
   const geometryBySegment = new Map<string, ReturnType<typeof segmentGeometry>>();
   const jobs: RouteJob[] = [];
   chains.forEach((chain, chainIndex) => {
-    const groups = groupChainSegments(chain.segments);
+    const groups = groupChainSegments(chain.segments, chain.links);
     for (const chunk of splitLegGroups(groups)) {
-      const points = joinGeometries(chunk.flatMap((group) => group.segments.map((segment) => {
+      const points = routeGeometryForGroups(chunk, (segment) => {
         let geometry = geometryBySegment.get(segment.id);
         if (!geometry) {
           geometry = segmentGeometry(segment, graph);
           geometryBySegment.set(segment.id, geometry);
         }
         return geometry;
-      })));
+      });
       jobs.push({
         chainIndex,
         groups: chunk,
@@ -116,6 +166,85 @@ function pickJobsForRun(jobs: RouteJob[], runTime: Date): RouteJob[] {
   const slot = Math.floor(runTime.getTime() / (20 * 60 * 1000));
   const start = (slot * REQUESTS_PER_RUN) % jobs.length;
   return Array.from({ length: REQUESTS_PER_RUN }, (_, offset) => jobs[(start + offset) % jobs.length]!);
+}
+
+function roadDirectionKey(roadName: string, dir: Segment['dir']): string {
+  return `${normalizeRoadName(roadName)}|${dir}`;
+}
+
+function reportChainBreaks(title: string, chains: RoadChain[], roads: string[]): void {
+  const byRoadDirection = new Map<string, RoadChain[]>();
+  for (const chain of chains) {
+    const key = roadDirectionKey(chain.roadName, chain.dir);
+    const list = byRoadDirection.get(key) ?? [];
+    list.push(chain);
+    byRoadDirection.set(key, list);
+  }
+  console.log(`${title} chain diagnostic:`);
+  for (const road of roads) {
+    for (const dir of ['A', 'B'] as const) {
+      const key = roadDirectionKey(road, dir);
+      const roadChains = byRoadDirection.get(key) ?? [];
+      console.log(`  ${road} ${dir}: ${roadChains.length} chain(s)`);
+      if (roadChains.length <= 1) continue;
+      for (const chain of roadChains.slice(0, -1)) {
+      const end = chain.segments[chain.segments.length - 1];
+      if (!end) continue;
+      const next = roadChains
+        .filter((candidate) => candidate !== chain)
+        .map((candidate) => ({
+          start: candidate.segments[0],
+          gapM: candidate.segments[0] ? Math.hypot(
+            end.to[0] - candidate.segments[0].from[0],
+            end.to[1] - candidate.segments[0].from[1],
+          ) : Infinity,
+        }))
+        .filter((candidate) => candidate.start)
+        .sort((a, b) => a.gapM - b.gapM)[0];
+      if (!next?.start) continue;
+      const reason = title.startsWith('Before')
+        ? next.gapM <= 1
+          ? 'legacy ordering left a <=1 m endpoint pair split'
+          : next.gapM <= 50
+            ? 'old endpoint tolerance rejected a join allowed by the 50 m rule'
+            : next.gapM <= 300
+              ? 'old endpoint tolerance; a directed graph path <=300 m may connect it'
+              : 'gap exceeds 300 m, so neither the 50 m nor <=300 m path rule can join it'
+        : next.gapM <= 50
+          ? 'unpaired endpoints are within 50 m (competing/ambiguous continuation)'
+          : next.gapM > 300
+            ? 'gap exceeds 300 m, so no allowed directed path can connect it'
+            : 'no directed same-road/slip-road path <=300 m was found';
+      console.log(`    break ${end.id} -> ${next.start.id}: gap ${next.gapM.toFixed(1)} m; ${reason}`);
+      }
+    }
+  }
+}
+
+function reportBeforeAfter(before: RoadChain[], after: RoadChain[], roads: string[]): void {
+  const countByKey = (chains: RoadChain[]) => {
+    const counts = new Map<string, number>();
+    for (const chain of chains) {
+      const key = roadDirectionKey(chain.roadName, chain.dir);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const beforeCounts = countByKey(before);
+  const afterCounts = countByKey(after);
+  console.log('Chains per priority road/direction before -> after:');
+  for (const road of roads) {
+    for (const dir of ['A', 'B'] as const) {
+      const key = roadDirectionKey(road, dir);
+      console.log(`  ${road} ${dir}: ${beforeCounts.get(key) ?? 0} -> ${afterCounts.get(key) ?? 0}`);
+    }
+  }
+  console.log(`Total chains: ${before.length} -> ${after.length}`);
+}
+
+function isWithinCityRadius(segment: Segment, radiusM: number): boolean {
+  return Math.hypot(segment.from[0], segment.from[1]) <= radiusM &&
+    Math.hypot(segment.to[0], segment.to[1]) <= radiusM;
 }
 
 async function mapConcurrent<T, R>(items: T[], concurrency: number, task: (item: T) => Promise<R>): Promise<R[]> {
@@ -263,32 +392,48 @@ function reportSkippedSegments(chains: ReturnType<typeof buildChains>): { count:
 
 async function run(): Promise<void> {
   const { dryRun, limit } = parseArgs(process.argv.slice(2));
-  if (!Number.isSafeInteger(MAX_REQUESTS_PER_DAY) || MAX_REQUESTS_PER_DAY < 0) {
-    throw new Error('MAX_REQUESTS_PER_DAY must be a non-negative integer.');
+  if (!Number.isSafeInteger(MAX_REQUESTS_PER_DAY) || MAX_REQUESTS_PER_DAY < RUNS_PER_DAY) {
+    throw new Error(`MAX_REQUESTS_PER_DAY must be at least ${RUNS_PER_DAY} to allow one request per run.`);
   }
 
   const priorityRoads: unknown = JSON.parse(fs.readFileSync(PRIORITY_ROADS_PATH, 'utf8'));
   if (!Array.isArray(priorityRoads) || !priorityRoads.every((name) => typeof name === 'string')) {
     throw new Error('collector/priority_roads.json must contain an array of road names.');
   }
+  findRoadCandidates(['Tariq Road', 'Sir Shah Suleman Road', 'Abul Hasan Isphahani Road', 'Super Highway']);
   const segments = loadSegments();
-  const availableNames = new Set(segments.map((segment) => canonicalRoadName(segment.roadName)));
-  const selectedRoadNames = new Set((priorityRoads as string[]).map(canonicalRoadName));
-  const unmatchedNames = (priorityRoads as string[]).filter((name) => !availableNames.has(canonicalRoadName(name)));
+  const priorityNames = priorityRoads as string[];
+  const availableNames = new Set(segments.map((segment) => normalizeRoadName(segment.roadName)));
+  const selectedRoadNames = new Set(priorityNames.map(normalizeRoadName));
+  const unmatchedNames = priorityNames.filter((name) => !availableNames.has(normalizeRoadName(name)));
   for (const name of unmatchedNames) console.log(`Priority road not found in segments.json: ${name}`);
 
-  const selectedSegments = segments.filter((segment) => selectedRoadNames.has(canonicalRoadName(segment.roadName)));
-  const chains = buildChains(selectedSegments);
-  const chosenChains = limit === null ? chains : chains.slice(0, limit);
+  const motorwayName = normalizeRoadName('Karachi - Hyderabad Motorway');
+  const selectedSegments = segments.filter((segment) =>
+    selectedRoadNames.has(normalizeRoadName(segment.roadName)) &&
+    (normalizeRoadName(segment.roadName) !== motorwayName || isWithinCityRadius(segment, 25_000)),
+  );
   const graph = loadGraph();
+  const beforeChains = buildEndpointChains(selectedSegments);
+  reportChainBreaks('Before (old endpoint tolerance)', beforeChains, priorityNames);
+  const chains = buildChains(selectedSegments, graph);
+  reportChainBreaks('After (graph-aware joins)', chains, priorityNames);
+  reportBeforeAfter(beforeChains, chains, priorityNames);
+  const chosenChains = limit === null ? chains : chains.slice(0, limit);
   const allJobs = makeRouteJobs(chosenChains, graph);
   const runTime = new Date();
   const selectedJobs = pickJobsForRun(allJobs, runTime);
   const selectedChainCount = new Set(selectedJobs.map((job) => job.chainIndex)).size;
   const estimatedRequestsPerDay = Math.min(allJobs.length, REQUESTS_PER_RUN) * RUNS_PER_DAY;
+  const runsToCoverAllChains = allJobs.length === 0 ? 0 : Math.ceil(allJobs.length / REQUESTS_PER_RUN);
+  const averageObservationIntervalMinutes = allJobs.length === 0
+    ? 0
+    : Math.max(24 * 60 / RUNS_PER_DAY, allJobs.length * (24 * 60 / RUNS_PER_DAY) / REQUESTS_PER_RUN);
 
   console.log(`Chains: ${chains.length}${limit === null ? '' : ` (${chosenChains.length} selected by --limit)`}`);
   console.log(`Requests per run: ${selectedJobs.length} selected / ${REQUESTS_PER_RUN} budget maximum`);
+  console.log(`Runs to cover all chains once: ${runsToCoverAllChains}`);
+  console.log(`Average interval between observations of the same segment: ${averageObservationIntervalMinutes.toFixed(1)} minutes`);
   console.log(`Estimated requests per day: ${estimatedRequestsPerDay} (at 72 scheduled runs)`);
   console.log(`Coverage this run: ${selectedChainCount}/${chosenChains.length} chains; ${selectedJobs.length}/${allJobs.length} route requests`);
 
