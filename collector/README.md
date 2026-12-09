@@ -35,16 +35,18 @@ This collector requests current TomTom travel times for selected directed road s
 1. In the repository settings, add these Actions repository secrets: `TOMTOM_KEY`, `SUPABASE_URL`, and `SUPABASE_SERVICE_KEY`.
 2. Push the `feat/collector` branch and create/merge a pull request as appropriate for your class repository.
 3. Open **Actions** → **Collect traffic observations** → **Run workflow** and press **Run workflow** once.
-4. Open that workflow run and check its log for the number of chains, request budget, matched/missing roads, and inserted rows.
+4. Open that workflow run and check its summary for chains, requests, observations written, and failures. Re-run locally with `--diagnose` for detailed chain, matching, and skipped-segment information.
 5. The schedule requests a run every 20 minutes. GitHub may delay scheduled runs; public-repository schedules are disabled after 60 days without repository activity.
 
 The default `MAX_REQUESTS_PER_DAY` is 2,200, allowing at most `floor(2200 / 72) = 30` requests per scheduled run. When there are more route requests, each run rotates over a different subset. You can set `MAX_REQUESTS_PER_DAY` in the workflow environment if you intentionally need a different cap. TomTom transient 429/5xx errors and timeouts are retried twice; concurrent route calls are capped at three.
 
 Road segments join the same directional chain when they share a graph node, have endpoints within 50 m, or a directed same-road/slip-road path of at most 300 m connects them. The Karachi - Hyderabad Motorway is limited to segments within 25 km of the city centre.
 
-Segments shorter than 400 m remain in the route chain and are sent as their own legs, but are reported as skipped and never recorded. Short-segment travel time is not attributed to a neighboring segment.
+Each chain is requested with only its origin and destination in the TomTom URL. Supporting points follow the chain's reconstructed road geometry. TomTom's cumulative progress is split at the nearest route points to each segment boundary; a boundary farther than 40 m causes that segment's row to be skipped. Segments shorter than 400 m remain in the route and do not break a chain, but never receive their own observation. Their travel time is not attributed to a neighboring segment.
 
-Use `npm run collect -- --verbose` to print the first successful TomTom response summary for each chain. Each TomTom request logs its waypoint/supporting-point counts, URL length, and request-body size; oversized requests emit a warning.
+Use `npm run collect -- --diagnose` for chain diagnostics, similar-road candidates, skipped short segments, and per-request sizes. Use `npm run collect -- --verbose` to print the first successful TomTom response summary for each chain.
+
+Per-segment free-flow time is currently approximate: the chain's TomTom no-traffic time is apportioned by each segment's share of route distance. This will later be replaced with estimates from night-time observations.
 
 ## Future: local roads
 

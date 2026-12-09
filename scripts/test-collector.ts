@@ -1,5 +1,6 @@
-import { buildChains, groupChainSegments, splitLegGroups } from '../collector/chains';
-import type { Pt, Segment } from '../src/lib/types';
+import { buildChains, groupChainSegments } from '../collector/chains';
+import { splitProgressMeasurements, type RouteProgressPoint } from '../collector/progress';
+import type { Segment } from '../src/lib/types';
 
 function makeSegment(id: string, start: number, end: number, lengthM: number, dir: Segment['dir'] = 'A'): Segment {
   return {
@@ -63,23 +64,6 @@ report(
     shortPrefix[1]?.recordSegment?.id === 'long-after-prefix',
 );
 
-const longGroups = Array.from({ length: 151 }, (_, index) => {
-  const segment = makeSegment(`segment-${index}`, index * 500, (index + 1) * 500, 500);
-  return {
-    segments: [segment],
-    recordSegment: segment,
-    fromLatLon: segment.fromLatLon,
-    toLatLon: segment.toLatLon,
-    lengthM: segment.lengthM,
-    geometry: [] as Pt[],
-  };
-});
-const chunks = splitLegGroups(longGroups);
-report(
-  'Long routes split at the 150-waypoint limit',
-  chunks.length === 2 && chunks[0]?.length === 149 && chunks[1]?.length === 2,
-);
-
 const continuousFaisal = [
   makeSegment('faisal-a-1', 0, 500, 500),
   makeSegment('faisal-a-2', 500, 1000, 500),
@@ -107,6 +91,66 @@ report(
   nearGapChain.length === 1 && nearGap?.links[0]?.reason === 'within-50m' &&
     nearGapGroups.length === 3 && nearGapGroups[1]?.recordSegment === null &&
     nearGapGroups[1]?.lengthM === 40,
+);
+
+const progressSegments = [
+  makeSegment('progress-a', 0, 500, 500),
+  makeSegment('progress-b', 500, 1000, 800),
+  makeSegment('progress-c', 1000, 1500, 500),
+  makeSegment('progress-missing', 1500, 2000, 500),
+];
+const routeProgress: RouteProgressPoint[] = [
+  { point: { latitude: 24.86, longitude: 67 }, distanceInMeters: 0, travelTimeInSeconds: 0 },
+  { point: { latitude: 24.86, longitude: 67.005 }, distanceInMeters: 480, travelTimeInSeconds: 90 },
+  { point: { latitude: 24.86, longitude: 67.01 }, distanceInMeters: 1050, travelTimeInSeconds: 200 },
+  { point: { latitude: 24.86, longitude: 67.015 }, distanceInMeters: 1600, travelTimeInSeconds: 330 },
+];
+const progressMeasurements = splitProgressMeasurements(
+  groupChainSegments(progressSegments),
+  routeProgress,
+  1600,
+  100,
+);
+const firstMeasurement = progressMeasurements[0];
+const mismatchMeasurement = progressMeasurements[1];
+const missingBoundaryMeasurement = progressMeasurements[3];
+report(
+  'Route progress splits per-segment times and lengths and estimates delay',
+  firstMeasurement?.travelTimeSeconds === 90 &&
+    firstMeasurement.legLengthMeters === 480 &&
+    firstMeasurement.lengthOk &&
+    firstMeasurement.noTrafficSeconds === 30 &&
+    firstMeasurement.trafficDelaySeconds === 60,
+);
+report(
+  'A segment outside the 20% length tolerance remains measurable but is marked invalid',
+  mismatchMeasurement?.travelTimeSeconds === 110 &&
+    mismatchMeasurement.legLengthMeters === 570 &&
+    !mismatchMeasurement.lengthOk &&
+    !mismatchMeasurement.skipped,
+);
+report(
+  'A segment boundary farther than 40 m is skipped',
+  missingBoundaryMeasurement?.skipped === true &&
+    missingBoundaryMeasurement.lengthOk === false &&
+    missingBoundaryMeasurement.travelTimeSeconds === null,
+);
+const withinLimitOffset = 35 / (111_320 * Math.cos(24.86 * Math.PI / 180));
+const beyondLimitOffset = 41 / (111_320 * Math.cos(24.86 * Math.PI / 180));
+const boundaryCheck = (id: string, offset: number) => {
+  const segment = makeSegment(id, 0, 500, 500);
+  const group = groupChainSegments([segment])[0]!;
+  return splitProgressMeasurements(
+    [{ ...group, fromLatLon: [24.86, 67 + offset] }],
+    routeProgress.slice(0, 2),
+    480,
+    30,
+  )[0]!;
+};
+report(
+  'A boundary within 40 m is accepted and one beyond 40 m is rejected',
+  boundaryCheck('within-40m', withinLimitOffset).skipped === false &&
+    boundaryCheck('beyond-40m', beyondLimitOffset).skipped === true,
 );
 
 console.log(`${failures === 0 ? 'All collector checks passed.' : `${failures} collector check(s) failed.`}`);

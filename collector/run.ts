@@ -10,13 +10,13 @@ import {
   buildEndpointChains,
   groupChainSegments,
   routeGeometryForGroups,
-  splitLegGroups,
   type RoadChain,
   type RouteLegGroup,
 } from './chains';
 import { segmentGeometry, thinPoints, toLatLon } from './geometry';
-import { fetchFakeRoute, type RouteLegResult } from './providers/fake';
+import { fetchFakeRoute, type RouteResult } from './providers/fake';
 import { fetchTomTomRoute } from './providers/tomtom';
+import { splitProgressMeasurements, type RouteProgressPoint } from './progress';
 
 const ROOT = process.cwd();
 const SEGMENTS_PATH = path.join(ROOT, 'public', 'data', 'segments.json');
@@ -54,13 +54,9 @@ interface WeatherRow {
 
 interface JobOutcome {
   job: RouteJob;
-  legs: RouteLegResult[] | null;
+  progress: RouteProgressPoint[] | null;
   observedAt: string;
-  summary?: {
-    legsCount: number;
-    totalLengthMeters: number;
-    totalTravelTimeSeconds: number;
-  };
+  summary?: RouteResult['summary'];
   error?: string;
 }
 
@@ -79,16 +75,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; verbose: boolean } {
+function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; verbose: boolean; diagnose: boolean } {
   let dryRun = false;
   let limit: number | null = null;
   let verbose = false;
+  let diagnose = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--dry-run') {
       dryRun = true;
     } else if (arg === '--verbose') {
       verbose = true;
+    } else if (arg === '--diagnose') {
+      diagnose = true;
     } else if (arg === '--limit') {
       const value = Number(args[index + 1]);
       if (!Number.isSafeInteger(value) || value < 1) throw new Error('--limit requires a positive integer.');
@@ -98,7 +97,7 @@ function parseArgs(args: string[]): { dryRun: boolean; limit: number | null; ver
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { dryRun, limit, verbose };
+  return { dryRun, limit, verbose, diagnose };
 }
 
 function loadSegments(): Segment[] {
@@ -150,21 +149,19 @@ function makeRouteJobs(chains: ReturnType<typeof buildChains>, graph: DirectedGr
   const jobs: RouteJob[] = [];
   chains.forEach((chain, chainIndex) => {
     const groups = groupChainSegments(chain.segments, chain.links);
-    for (const chunk of splitLegGroups(groups)) {
-      const points = routeGeometryForGroups(chunk, (segment) => {
-        let geometry = geometryBySegment.get(segment.id);
-        if (!geometry) {
-          geometry = segmentGeometry(segment, graph);
-          geometryBySegment.set(segment.id, geometry);
-        }
-        return geometry;
-      });
-      jobs.push({
-        chainIndex,
-        groups: chunk,
-        supportingPoints: thinPoints(points).map(toLatLon),
-      });
-    }
+    const points = routeGeometryForGroups(groups, (segment) => {
+      let geometry = geometryBySegment.get(segment.id);
+      if (!geometry) {
+        geometry = segmentGeometry(segment, graph);
+        geometryBySegment.set(segment.id, geometry);
+      }
+      return geometry;
+    });
+    jobs.push({
+      chainIndex,
+      groups,
+      supportingPoints: thinPoints(points).map(toLatLon),
+    });
   });
   return jobs;
 }
@@ -317,6 +314,7 @@ async function insertObservations(
   key: string,
   rows: ObservationRow[],
   onBatchInserted: (count: number) => void,
+  diagnose: boolean,
 ): Promise<void> {
   for (let start = 0; start < rows.length; start += OBSERVATION_BATCH_SIZE) {
     const batch = rows.slice(start, start + OBSERVATION_BATCH_SIZE);
@@ -326,7 +324,7 @@ async function insertObservations(
       body: JSON.stringify(batch),
     });
     onBatchInserted(batch.length);
-    console.log(`Inserted observation batch: ${Math.min(start + batch.length, rows.length)}/${rows.length}`);
+    if (diagnose) console.log(`Inserted observation batch: ${Math.min(start + batch.length, rows.length)}/${rows.length}`);
   }
 }
 
@@ -348,46 +346,67 @@ async function fetchWeather(): Promise<WeatherRow> {
 function makeObservationRows(
   outcomes: JobOutcome[],
   runId: number | null,
-): { rows: ObservationRow[]; mismatches: Map<string, number> } {
+): {
+  rows: ObservationRow[];
+  mismatches: Map<string, number>;
+  skippedBoundaries: Array<{ segmentId: string; reason: string }>;
+} {
   const rows: ObservationRow[] = [];
   const mismatches = new Map<string, number>();
+  const skippedBoundaries: Array<{ segmentId: string; reason: string }> = [];
   for (const outcome of outcomes) {
-    if (!outcome.legs) continue;
-    outcome.job.groups.forEach((group, index) => {
-      const segment = group.recordSegment;
-      const leg = outcome.legs?.[index];
-      if (!segment || !leg) return;
-      const lengthOk = Math.abs(leg.lengthMeters / segment.lengthM - 1) <= 0.2;
-      if (!lengthOk) {
-        mismatches.set(segment.roadName, (mismatches.get(segment.roadName) ?? 0) + 1);
+    if (!outcome.progress || !outcome.summary) continue;
+    const measurements = splitProgressMeasurements(
+      outcome.job.groups,
+      outcome.progress,
+      outcome.summary.totalLengthMeters,
+      outcome.summary.noTrafficTravelTimeSeconds,
+    );
+    for (const measurement of measurements) {
+      if (measurement.skipped) {
+        skippedBoundaries.push({
+          segmentId: measurement.segment.id,
+          reason: measurement.skipReason ?? 'invalid route progress boundary',
+        });
+        continue;
+      }
+      if (measurement.legLengthMeters === null || measurement.travelTimeSeconds === null) continue;
+      if (!measurement.lengthOk) {
+        const roadName = measurement.segment.roadName;
+        mismatches.set(roadName, (mismatches.get(roadName) ?? 0) + 1);
       }
       rows.push({
-        segment_id: segment.id,
+        segment_id: measurement.segment.id,
         observed_at: outcome.observedAt,
         run_id: runId,
-        travel_s: leg.travelTimeSeconds,
-        no_traffic_s: leg.noTrafficSeconds,
-        traffic_delay_s: leg.trafficDelaySeconds,
-        leg_length_m: leg.lengthMeters,
-        length_ok: lengthOk,
+        travel_s: measurement.travelTimeSeconds,
+        no_traffic_s: measurement.noTrafficSeconds,
+        traffic_delay_s: measurement.trafficDelaySeconds,
+        leg_length_m: measurement.legLengthMeters,
+        length_ok: measurement.lengthOk,
       });
-    });
+    }
   }
-  return { rows, mismatches };
+  return { rows, mismatches, skippedBoundaries };
 }
 
-function reportSkippedSegments(chains: ReturnType<typeof buildChains>): { count: number; byRoad: Record<string, number> } {
+function reportSkippedSegments(
+  chains: ReturnType<typeof buildChains>,
+  diagnose: boolean,
+): { count: number; byRoad: Record<string, number> } {
   const skipped: Segment[] = chains.flatMap((chain) => chain.segments.filter((segment) => segment.lengthM < 400));
   const byRoad: Record<string, number> = {};
   for (const segment of skipped) {
     byRoad[segment.roadName] = (byRoad[segment.roadName] ?? 0) + 1;
-    console.log(`Skipped short segment (no observation): ${segment.roadName} ${segment.dir} ${segment.id} (${segment.lengthM.toFixed(1)} m)`);
+    if (diagnose) {
+      console.log(`Skipped short segment (no observation): ${segment.roadName} ${segment.dir} ${segment.id} (${segment.lengthM.toFixed(1)} m)`);
+    }
   }
   return { count: skipped.length, byRoad };
 }
 
 async function run(): Promise<void> {
-  const { dryRun, limit, verbose } = parseArgs(process.argv.slice(2));
+  const { dryRun, limit, verbose, diagnose } = parseArgs(process.argv.slice(2));
   if (!Number.isSafeInteger(MAX_REQUESTS_PER_DAY) || MAX_REQUESTS_PER_DAY < RUNS_PER_DAY) {
     throw new Error(`MAX_REQUESTS_PER_DAY must be at least ${RUNS_PER_DAY} to allow one request per run.`);
   }
@@ -396,13 +415,17 @@ async function run(): Promise<void> {
   if (!Array.isArray(priorityRoads) || !priorityRoads.every((name) => typeof name === 'string')) {
     throw new Error('collector/priority_roads.json must contain an array of road names.');
   }
-  findRoadCandidates(['Tariq Road', 'Sir Shah Suleman Road', 'Abul Hasan Isphahani Road', 'Super Highway']);
+  if (diagnose) {
+    findRoadCandidates(['Tariq Road', 'Sir Shah Suleman Road', 'Abul Hasan Isphahani Road', 'Super Highway']);
+  }
   const segments = loadSegments();
   const priorityNames = priorityRoads as string[];
   const availableNames = new Set(segments.map((segment) => normalizeRoadName(segment.roadName)));
   const selectedRoadNames = new Set(priorityNames.map(normalizeRoadName));
   const unmatchedNames = priorityNames.filter((name) => !availableNames.has(normalizeRoadName(name)));
-  for (const name of unmatchedNames) console.log(`Priority road not found in segments.json: ${name}`);
+  if (diagnose) {
+    for (const name of unmatchedNames) console.log(`Priority road not found in segments.json: ${name}`);
+  }
 
   const motorwayName = normalizeRoadName('Karachi - Hyderabad Motorway');
   const selectedSegments = segments.filter((segment) =>
@@ -411,10 +434,12 @@ async function run(): Promise<void> {
   );
   const graph = loadGraph();
   const beforeChains = buildEndpointChains(selectedSegments);
-  reportChainBreaks('Before (old endpoint tolerance)', beforeChains, priorityNames);
+  if (diagnose) reportChainBreaks('Before (old endpoint tolerance)', beforeChains, priorityNames);
   const chains = buildChains(selectedSegments, graph);
-  reportChainBreaks('After (graph-aware joins)', chains, priorityNames);
-  reportBeforeAfter(beforeChains, chains, priorityNames);
+  if (diagnose) {
+    reportChainBreaks('After (graph-aware joins)', chains, priorityNames);
+    reportBeforeAfter(beforeChains, chains, priorityNames);
+  }
   const chosenChains = limit === null ? chains : chains.slice(0, limit);
   const allJobs = makeRouteJobs(chosenChains, graph);
   const runTime = new Date();
@@ -426,17 +451,20 @@ async function run(): Promise<void> {
     ? 0
     : Math.max(24 * 60 / RUNS_PER_DAY, allJobs.length * (24 * 60 / RUNS_PER_DAY) / REQUESTS_PER_RUN);
 
-  console.log(`Chains: ${chains.length}${limit === null ? '' : ` (${chosenChains.length} selected by --limit)`}`);
-  console.log(`Requests per run: ${selectedJobs.length} selected / ${REQUESTS_PER_RUN} budget maximum`);
-  console.log(`Runs to cover all chains once: ${runsToCoverAllChains}`);
-  console.log(`Average interval between observations of the same segment: ${averageObservationIntervalMinutes.toFixed(1)} minutes`);
-  console.log(`Estimated requests per day: ${estimatedRequestsPerDay} (at 72 scheduled runs)`);
-  console.log(`Coverage this run: ${selectedChainCount}/${chosenChains.length} chains; ${selectedJobs.length}/${allJobs.length} route requests`);
+  if (diagnose) {
+    console.log(`Chains: ${chains.length}${limit === null ? '' : ` (${chosenChains.length} selected by --limit)`}`);
+    console.log(`Requests per run: ${selectedJobs.length} selected / ${REQUESTS_PER_RUN} budget maximum`);
+    console.log(`Runs to cover all chains once: ${runsToCoverAllChains}`);
+    console.log(`Average interval between observations of the same segment: ${averageObservationIntervalMinutes.toFixed(1)} minutes`);
+    console.log(`Estimated requests per day: ${estimatedRequestsPerDay} (at 72 scheduled runs)`);
+    console.log(`Coverage this run: ${selectedChainCount}/${chosenChains.length} chains; ${selectedJobs.length}/${allJobs.length} route requests`);
+  }
 
-  const skippedReport = reportSkippedSegments(chains);
+  const skippedReport = reportSkippedSegments(chains, diagnose);
   const dryRunRows: ObservationRow[] = [];
   const mismatchCounts = new Map<string, number>();
   const failures: string[] = [];
+  let skippedProgressBoundaries: Array<{ segmentId: string; reason: string }> = [];
   let weather: WeatherRow | null = null;
   let runId: number | null = null;
   let requestsUsed = 0;
@@ -464,7 +492,7 @@ async function run(): Promise<void> {
         weather = await fetchWeather();
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Weather request failed.';
-        console.error(`Weather not recorded: ${message}`);
+        if (diagnose) console.error(`Weather not recorded: ${message}`);
         failures.push(`weather: ${message}`);
       }
     }
@@ -480,10 +508,10 @@ async function run(): Promise<void> {
     const outcomes = await mapConcurrent(selectedJobs, 3, async (job): Promise<JobOutcome> => {
       if (dryRun) {
         const result = await fetchFakeRoute(job.groups, runTime);
-        return { job, legs: result.legs, observedAt: result.observedAt };
+        return { job, progress: result.progress, observedAt: result.observedAt, summary: result.summary };
       }
       try {
-        const result = await fetchTomTomRoute(job.groups, job.supportingPoints, tomtomKey, reserveRequest);
+        const result = await fetchTomTomRoute(job.groups, job.supportingPoints, tomtomKey, reserveRequest, diagnose);
         if (verbose && result.summary && !summarizedChains.has(job.chainIndex)) {
           summarizedChains.add(job.chainIndex);
           console.log(
@@ -492,22 +520,23 @@ async function run(): Promise<void> {
             `total travelTimeInSeconds=${result.summary.totalTravelTimeSeconds}`,
           );
         }
-        return { job, legs: result.legs, observedAt: result.observedAt, summary: result.summary };
+        return { job, progress: result.progress, observedAt: result.observedAt, summary: result.summary };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'TomTom route request failed.';
         failures.push(message);
-        return { job, legs: null, observedAt: new Date().toISOString(), error: message };
+        return { job, progress: null, observedAt: new Date().toISOString(), error: message };
       }
     });
 
-    const { rows, mismatches } = makeObservationRows(outcomes, runId);
+    const { rows, mismatches, skippedBoundaries } = makeObservationRows(outcomes, runId);
+    skippedProgressBoundaries = skippedBoundaries;
     for (const [roadName, count] of mismatches) mismatchCounts.set(roadName, count);
     dryRunRows.push(...rows);
 
     for (const outcome of outcomes) {
-      if (outcome.error) console.error(`Route request failed (chain ${outcome.job.chainIndex + 1}): ${outcome.error}`);
+      if (diagnose && outcome.error) console.error(`Route request failed (chain ${outcome.job.chainIndex + 1}): ${outcome.error}`);
     }
-    if (dryRun) {
+    if (dryRun && diagnose) {
       console.log(`Dry run: would make ${selectedJobs.length} TomTom route request(s); no external APIs or database writes.`);
       console.log(`Would insert ${rows.length} observation row(s) and 1 weather row.`);
       console.log('Sample observation rows:');
@@ -515,7 +544,7 @@ async function run(): Promise<void> {
         const segment = segments.find((item) => item.id === row.segment_id);
         return { ...row, road_name: segment?.roadName ?? 'unknown' };
       }), null, 2));
-    } else {
+    } else if (!dryRun) {
       if (weather) {
         await supabaseRequest(baseUrl, serviceKey, 'weather', {
           method: 'POST',
@@ -525,8 +554,9 @@ async function run(): Promise<void> {
       }
       await insertObservations(baseUrl, serviceKey, rows, (count) => {
         insertedObservationCount += count;
-      });
+      }, diagnose);
     }
+
   } catch (error) {
     fatalError = error instanceof Error ? error : new Error('Collector failed unexpectedly.');
   }
@@ -537,6 +567,7 @@ async function run(): Promise<void> {
   const notes = JSON.stringify({
     coverage: { selectedChains: selectedChainCount, totalChains: chosenChains.length, selectedRequests: selectedJobs.length, totalRequests: allJobs.length },
     skippedShortSegments: skippedReport,
+    skippedProgressBoundaries,
     lengthMismatchesByRoad: mismatchObject,
     unmatchedPriorityRoads: unmatchedNames,
     errors: failures,
@@ -561,10 +592,18 @@ async function run(): Promise<void> {
     }
   }
 
-  for (const [roadName, count] of mismatchCounts) {
-    console.log(`Leg length mismatches for ${roadName}: ${count}`);
+  if (diagnose) {
+    for (const [roadName, count] of mismatchCounts) {
+      console.log(`Leg length mismatches for ${roadName}: ${count}`);
+    }
   }
-  console.log(`Run complete: ${dryRunRows.length} observations, ${requestsUsed} HTTP request attempt(s), ${failureCount} failed route request(s).`);
+  const observationsWritten = dryRun ? 0 : insertedObservationCount;
+  const dryRunNote = dryRun ? ` (dry-run; ${dryRunRows.length} observations planned)` : '';
+  console.log(
+    `Collector summary: chains=${selectedChainCount}/${chosenChains.length}, ` +
+    `requests=${selectedJobs.length}${dryRun ? ' planned' : ''}, ` +
+    `observations written=${observationsWritten}${dryRunNote}, failures=${failureCount}`,
+  );
   if (fatalError) throw fatalError;
   if (!dryRun && selectedJobs.length > 0 && failureCount / selectedJobs.length > 0.3) {
     throw new Error(`More than 30% of route requests failed (${failureCount}/${selectedJobs.length}).`);

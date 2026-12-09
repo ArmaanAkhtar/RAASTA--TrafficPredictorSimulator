@@ -311,19 +311,6 @@ export function groupChainSegments(segments: Segment[], links: ChainLink[] = [])
   return groups;
 }
 
-/** Each URL has at most 150 waypoints, yielding at most 149 route legs. */
-export function splitLegGroups(groups: RouteLegGroup[], maxWaypoints = 150): RouteLegGroup[][] {
-  if (!Number.isInteger(maxWaypoints) || maxWaypoints < 2) {
-    throw new Error('A route request needs at least two waypoints.');
-  }
-  const legsPerRequest = maxWaypoints - 1;
-  const chunks: RouteLegGroup[][] = [];
-  for (let start = 0; start < groups.length; start += legsPerRequest) {
-    chunks.push(groups.slice(start, start + legsPerRequest));
-  }
-  return chunks;
-}
-
 export function routeGeometryForGroups(
   groups: RouteLegGroup[],
   geometryForSegment: (segment: Segment) => Pt[],
