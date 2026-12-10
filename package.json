@@ -13,7 +13,8 @@
     "collect": "tsx --env-file=.env.local collector/run.ts",
     "collect:dry": "tsx collector/run.ts --dry-run",
     "collect:seed": "tsx --env-file=.env.local collector/seed.ts",
-    "collect:export": "tsx --env-file=.env.local collector/export.ts"
+    "collect:export": "tsx --env-file=.env.local collector/export.ts",
+    "trips:process": "tsx --env-file=.env.local scripts/process-trips.ts"
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
