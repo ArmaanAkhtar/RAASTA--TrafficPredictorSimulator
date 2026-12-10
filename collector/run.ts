@@ -9,14 +9,21 @@ import {
   buildChains,
   buildEndpointChains,
   groupChainSegments,
-  routeGeometryForGroups,
   type RoadChain,
-  type RouteLegGroup,
 } from './chains';
-import { segmentGeometry, thinPoints, toLatLon } from './geometry';
-import { fetchFakeRoute, type RouteResult } from './providers/fake';
+import { segmentGeometry } from './geometry';
+import {
+  buildRouteLegs,
+  executeRouteJob,
+  observationRowsForLegs,
+  splitLegsIntoRequests,
+  type FallbackState,
+  type JobOutcome,
+  type ObservationRow,
+  type RouteJob,
+} from './legs';
+import { fetchFakeRoute } from './providers/fake';
 import { fetchTomTomRoute } from './providers/tomtom';
-import { splitProgressMeasurements, type RouteProgressPoint } from './progress';
 
 const ROOT = process.cwd();
 const SEGMENTS_PATH = path.join(ROOT, 'public', 'data', 'segments.json');
@@ -28,36 +35,11 @@ const REQUESTS_PER_RUN = Math.floor(MAX_REQUESTS_PER_DAY / RUNS_PER_DAY);
 const OBSERVATION_BATCH_SIZE = 500;
 const WEATHER_URL = 'https://api.open-meteo.com/v1/forecast?latitude=24.86&longitude=67.01&current=temperature_2m,precipitation,rain&timezone=UTC';
 
-interface RouteJob {
-  chainIndex: number;
-  groups: RouteLegGroup[];
-  supportingPoints: Array<{ latitude: number; longitude: number }>;
-}
-
-interface ObservationRow {
-  segment_id: string;
-  observed_at: string;
-  run_id: number | null;
-  travel_s: number;
-  no_traffic_s: number | null;
-  traffic_delay_s: number | null;
-  leg_length_m: number;
-  length_ok: boolean;
-}
-
 interface WeatherRow {
   observed_at: string;
   temp_c: number | null;
   precip_mm: number | null;
   rain_mm: number | null;
-}
-
-interface JobOutcome {
-  job: RouteJob;
-  progress: RouteProgressPoint[] | null;
-  observedAt: string;
-  summary?: RouteResult['summary'];
-  error?: string;
 }
 
 interface RoadFeature {
@@ -81,12 +63,14 @@ function parseArgs(args: string[]): {
   verbose: boolean;
   diagnose: boolean;
   saveSample: boolean;
+  perSegment: boolean;
 } {
   let dryRun = false;
   let limit: number | null = null;
   let verbose = false;
   let diagnose = false;
   let saveSample = false;
+  let perSegment = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--dry-run') {
@@ -97,6 +81,8 @@ function parseArgs(args: string[]): {
       diagnose = true;
     } else if (arg === '--save-sample') {
       saveSample = true;
+    } else if (arg === '--per-segment') {
+      perSegment = true;
     } else if (arg === '--limit') {
       const value = Number(args[index + 1]);
       if (!Number.isSafeInteger(value) || value < 1) throw new Error('--limit requires a positive integer.');
@@ -106,7 +92,7 @@ function parseArgs(args: string[]): {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  return { dryRun, limit, verbose, diagnose, saveSample };
+  return { dryRun, limit, verbose, diagnose, saveSample, perSegment };
 }
 
 function loadSegments(): Segment[] {
@@ -153,23 +139,40 @@ function loadGraph(): DirectedGraph {
   return graph;
 }
 
-function makeRouteJobs(chains: ReturnType<typeof buildChains>, graph: DirectedGraph): RouteJob[] {
+/**
+ * Per-leg mode: one request per chain (split at 150 locations), one leg per segment.
+ * Per-segment mode: one request per observable segment.
+ * Requests without any observable segment are not planned.
+ */
+function makeRouteJobs(chains: RoadChain[], graph: DirectedGraph, perSegment: boolean): RouteJob[] {
   const geometryBySegment = new Map<string, ReturnType<typeof segmentGeometry>>();
+  const geometryFor = (segment: Segment) => {
+    let geometry = geometryBySegment.get(segment.id);
+    if (!geometry) {
+      geometry = segmentGeometry(segment, graph);
+      geometryBySegment.set(segment.id, geometry);
+    }
+    return geometry;
+  };
   const jobs: RouteJob[] = [];
   chains.forEach((chain, chainIndex) => {
-    const groups = groupChainSegments(chain.segments, chain.links);
-    const points = routeGeometryForGroups(groups, (segment) => {
-      let geometry = geometryBySegment.get(segment.id);
-      if (!geometry) {
-        geometry = segmentGeometry(segment, graph);
-        geometryBySegment.set(segment.id, geometry);
+    const chainLabel = `chain ${chainIndex + 1} (${chain.roadName} ${chain.dir})`;
+    const legs = buildRouteLegs(groupChainSegments(chain.segments, chain.links), geometryFor);
+    if (perSegment) {
+      for (const leg of legs) {
+        if (leg.segment) jobs.push({ chainIndex, label: chainLabel, mode: 'per-segment', legs: [leg] });
       }
-      return geometry;
-    });
-    jobs.push({
-      chainIndex,
-      groups,
-      supportingPoints: thinPoints(points).map(toLatLon),
+      return;
+    }
+    const parts = splitLegsIntoRequests(legs);
+    parts.forEach((part, partIndex) => {
+      if (!part.some((leg) => leg.segment)) return;
+      jobs.push({
+        chainIndex,
+        label: parts.length > 1 ? `${chainLabel} part ${partIndex + 1}/${parts.length}` : chainLabel,
+        mode: 'per-leg',
+        legs: part,
+      });
     });
   });
   return jobs;
@@ -354,48 +357,29 @@ async function fetchWeather(): Promise<WeatherRow> {
 function makeObservationRows(
   outcomes: JobOutcome[],
   runId: number | null,
-): {
-  rows: ObservationRow[];
-  mismatches: Map<string, number>;
-  skippedBoundaries: Array<{ segmentId: string; reason: string }>;
-} {
+): { rows: ObservationRow[]; mismatches: Map<string, number>; errors: string[] } {
   const rows: ObservationRow[] = [];
   const mismatches = new Map<string, number>();
-  const skippedBoundaries: Array<{ segmentId: string; reason: string }> = [];
+  const errors: string[] = [];
   for (const outcome of outcomes) {
-    if (!outcome.progress || !outcome.summary) continue;
-    const measurements = splitProgressMeasurements(
-      outcome.job.groups,
-      outcome.progress,
-      outcome.summary.totalLengthMeters,
-      outcome.summary.noTrafficTravelTimeSeconds,
-    );
-    for (const measurement of measurements) {
-      if (measurement.skipped) {
-        skippedBoundaries.push({
-          segmentId: measurement.segment.id,
-          reason: measurement.skipReason ?? 'invalid route progress boundary',
-        });
+    for (const { legs, result } of outcome.results) {
+      let legRows: ObservationRow[];
+      try {
+        legRows = observationRowsForLegs(legs, result.legs, result.observedAt, runId);
+      } catch (error) {
+        errors.push(`${outcome.job.label}: ${error instanceof Error ? error.message : 'could not match TomTom legs.'}`);
         continue;
       }
-      if (measurement.legLengthMeters === null || measurement.travelTimeSeconds === null) continue;
-      if (!measurement.lengthOk) {
-        const roadName = measurement.segment.roadName;
-        mismatches.set(roadName, (mismatches.get(roadName) ?? 0) + 1);
+      for (const row of legRows) {
+        if (!row.length_ok) {
+          const roadName = legs.find((leg) => leg.segment?.id === row.segment_id)?.segment?.roadName ?? 'unknown';
+          mismatches.set(roadName, (mismatches.get(roadName) ?? 0) + 1);
+        }
       }
-      rows.push({
-        segment_id: measurement.segment.id,
-        observed_at: outcome.observedAt,
-        run_id: runId,
-        travel_s: measurement.travelTimeSeconds,
-        no_traffic_s: measurement.noTrafficSeconds,
-        traffic_delay_s: measurement.trafficDelaySeconds,
-        leg_length_m: measurement.legLengthMeters,
-        length_ok: measurement.lengthOk,
-      });
+      rows.push(...legRows);
     }
   }
-  return { rows, mismatches, skippedBoundaries };
+  return { rows, mismatches, errors };
 }
 
 function reportSkippedSegments(
@@ -414,7 +398,7 @@ function reportSkippedSegments(
 }
 
 async function run(): Promise<void> {
-  const { dryRun, limit, verbose, diagnose, saveSample } = parseArgs(process.argv.slice(2));
+  const { dryRun, limit, verbose, diagnose, saveSample, perSegment } = parseArgs(process.argv.slice(2));
   if (!Number.isSafeInteger(MAX_REQUESTS_PER_DAY) || MAX_REQUESTS_PER_DAY < RUNS_PER_DAY) {
     throw new Error(`MAX_REQUESTS_PER_DAY must be at least ${RUNS_PER_DAY} to allow one request per run.`);
   }
@@ -449,7 +433,7 @@ async function run(): Promise<void> {
     reportBeforeAfter(beforeChains, chains, priorityNames);
   }
   const chosenChains = limit === null ? chains : chains.slice(0, limit);
-  const allJobs = makeRouteJobs(chosenChains, graph);
+  const allJobs = makeRouteJobs(chosenChains, graph, perSegment);
   const runTime = new Date();
   const selectedJobs = pickJobsForRun(allJobs, runTime);
   const selectedChainCount = new Set(selectedJobs.map((job) => job.chainIndex)).size;
@@ -472,7 +456,9 @@ async function run(): Promise<void> {
   const dryRunRows: ObservationRow[] = [];
   const mismatchCounts = new Map<string, number>();
   const failures: string[] = [];
-  let skippedProgressBoundaries: Array<{ segmentId: string; reason: string }> = [];
+  const budgetSkippedSegments: string[] = [];
+  let perLegRejection: string | null = null;
+  let requestsAttempted = 0;
   let weather: WeatherRow | null = null;
   let runId: number | null = null;
   let requestsUsed = 0;
@@ -512,7 +498,6 @@ async function run(): Promise<void> {
       requestsUsed += 1;
       return true;
     };
-    const summarizedChains = new Set<number>();
     let sampleSaved = false;
     const saveTomTomSample = (data: unknown) => {
       if (sampleSaved) return;
@@ -526,47 +511,49 @@ async function run(): Promise<void> {
       sampleSaved = true;
       console.log('Saved a redacted TomTom response to collector/fixtures/tomtom-sample.json.');
     };
+    const fallbackState: FallbackState = { perLegRejected: null };
     const outcomes = await mapConcurrent(selectedJobs, 3, async (job): Promise<JobOutcome> => {
-      if (dryRun) {
-        const result = await fetchFakeRoute(job.groups, runTime);
-        return { job, progress: result.progress, observedAt: result.observedAt, summary: result.summary };
-      }
-      try {
-        const result = await fetchTomTomRoute(
-          job.groups,
-          job.supportingPoints,
-          tomtomKey,
-          reserveRequest,
+      const outcome = await executeRouteJob(job, (legs, mode) => dryRun
+        ? fetchFakeRoute(legs, runTime)
+        : fetchTomTomRoute(legs, mode, tomtomKey, reserveRequest, {
           diagnose,
           verbose,
-          saveSample ? saveTomTomSample : undefined,
-        );
-        if (verbose && result.summary && !summarizedChains.has(job.chainIndex)) {
-          summarizedChains.add(job.chainIndex);
+          saveSample: saveSample ? saveTomTomSample : undefined,
+        }), fallbackState);
+      if (outcome.perLegRejection) {
+        console.warn(`${job.label}: TomTom rejected the per-leg request (HTTP 400); falling back to per-segment requests.`);
+        if (diagnose || verbose) console.warn(`  ${outcome.perLegRejection}`);
+      }
+      if (verbose) {
+        for (const { mode, legs, result } of outcome.results) {
+          const first = result.legs[0];
           console.log(
-            `Chain ${job.chainIndex + 1} first response summary: legs=${result.summary.legsCount}, ` +
-            `total length=${result.summary.totalLengthMeters.toFixed(1)} m, ` +
-            `total travelTimeInSeconds=${result.summary.totalTravelTimeSeconds}`,
+            `${job.label}: ${mode} response legs=${result.legs.length}/${legs.length}` +
+            (first ? `, first leg length=${first.lengthMeters} m, travelTimeInSeconds=${first.travelTimeSeconds}` : ''),
           );
         }
-        return { job, progress: result.progress, observedAt: result.observedAt, summary: result.summary };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'TomTom route request failed.';
-        failures.push(message);
-        return { job, progress: null, observedAt: new Date().toISOString(), error: message };
       }
+      return outcome;
     });
 
-    const { rows, mismatches, skippedBoundaries } = makeObservationRows(outcomes, runId);
-    skippedProgressBoundaries = skippedBoundaries;
+    const { rows, mismatches, errors: matchErrors } = makeObservationRows(outcomes, runId);
     for (const [roadName, count] of mismatches) mismatchCounts.set(roadName, count);
     dryRunRows.push(...rows);
-
+    perLegRejection = fallbackState.perLegRejected;
     for (const outcome of outcomes) {
-      if (diagnose && outcome.error) console.error(`Route request failed (chain ${outcome.job.chainIndex + 1}): ${outcome.error}`);
+      failures.push(...outcome.errors);
+      budgetSkippedSegments.push(...outcome.budgetSkipped);
+      requestsAttempted += outcome.requestsAttempted;
+      for (const error of outcome.errors) console.error(`Route request failed: ${error}`);
     }
+    failures.push(...matchErrors);
+    for (const error of matchErrors) console.error(`Route legs not recorded: ${error}`);
+    if (budgetSkippedSegments.length) {
+      console.warn(`Request budget exhausted: ${budgetSkippedSegments.length} segment(s) not requested this run.`);
+    }
+
     if (dryRun && diagnose) {
-      console.log(`Dry run: would make ${selectedJobs.length} TomTom route request(s); no external APIs or database writes.`);
+      console.log(`Dry run: would make ${selectedJobs.length} TomTom ${perSegment ? 'per-segment' : 'per-leg'} route request(s); no external APIs or database writes.`);
       console.log(`Would insert ${rows.length} observation row(s) and 1 weather row.`);
       console.log('Sample observation rows:');
       console.log(JSON.stringify(dryRunRows.slice(0, 5).map((row) => {
@@ -596,7 +583,9 @@ async function run(): Promise<void> {
   const notes = JSON.stringify({
     coverage: { selectedChains: selectedChainCount, totalChains: chosenChains.length, selectedRequests: selectedJobs.length, totalRequests: allJobs.length },
     skippedShortSegments: skippedReport,
-    skippedProgressBoundaries,
+    requestMode: perSegment ? 'per-segment' : 'per-leg',
+    perLegRejection,
+    budgetSkippedSegments,
     lengthMismatchesByRoad: mismatchObject,
     unmatchedPriorityRoads: unmatchedNames,
     errors: failures,
@@ -630,12 +619,13 @@ async function run(): Promise<void> {
   const dryRunNote = dryRun ? ` (dry-run; ${dryRunRows.length} observations planned)` : '';
   console.log(
     `Collector summary: chains=${selectedChainCount}/${chosenChains.length}, ` +
-    `requests=${selectedJobs.length}${dryRun ? ' planned' : ''}, ` +
+    `requests=${dryRun ? `${selectedJobs.length} planned` : `${requestsAttempted} made`}` +
+    `${perLegRejection ? ' (per-leg rejected; per-segment fallback)' : ''}, ` +
     `observations written=${observationsWritten}${dryRunNote}, failures=${failureCount}`,
   );
   if (fatalError) throw fatalError;
-  if (!dryRun && selectedJobs.length > 0 && failureCount / selectedJobs.length > 0.3) {
-    throw new Error(`More than 30% of route requests failed (${failureCount}/${selectedJobs.length}).`);
+  if (!dryRun && requestsAttempted > 0 && failureCount / requestsAttempted > 0.3) {
+    throw new Error(`More than 30% of route requests failed (${failureCount}/${requestsAttempted}).`);
   }
 }
 

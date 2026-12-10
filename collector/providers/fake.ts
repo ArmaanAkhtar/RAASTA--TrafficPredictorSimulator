@@ -1,18 +1,5 @@
-import type { RouteLegGroup } from '../chains';
-import type { RouteProgressPoint } from '../progress';
-import { parseTomTomRoute } from './tomtom';
-
-export interface RouteResult {
-  progress: RouteProgressPoint[];
-  attempts: number;
-  observedAt: string;
-  summary: {
-    legsCount: number;
-    totalLengthMeters: number;
-    totalTravelTimeSeconds: number;
-    noTrafficTravelTimeSeconds: number | null;
-  };
-}
+import type { RouteLeg, RouteResult } from '../legs';
+import { parseTomTomLegSummaries } from './tomtom';
 
 function stableHash(value: string): number {
   let hash = 2166136261;
@@ -22,55 +9,41 @@ function stableHash(value: string): number {
   return hash >>> 0;
 }
 
-export async function fetchFakeRoute(groups: RouteLegGroup[], observedAt = new Date()): Promise<RouteResult> {
+/** Offline stand-in for TomTom: builds a TomTom-shaped response with one summary per leg. */
+export async function fetchFakeRoute(legs: RouteLeg[], observedAt = new Date()): Promise<RouteResult> {
+  if (!legs.length) throw new Error('Cannot create a fake route for an empty leg list.');
   const hour = observedAt.getUTCHours();
   const rushFactor = hour >= 6 && hour <= 10 || hour >= 13 && hour <= 16 || hour >= 17 && hour <= 20 ? 1.65 : 1.25;
-  const first = groups[0];
-  if (!first) throw new Error('Cannot create a fake route for an empty segment group.');
 
-  const points = [{ latitude: first.fromLatLon[0], longitude: first.fromLatLon[1] }];
-  const progress: Array<{ pointIndex: number; distanceInMeters?: number; travelTimeInSeconds?: number }> = [];
-  let totalLengthMeters = 0;
-  let totalTravelTimeSeconds = 0;
-  let noTrafficTravelTimeSeconds = 0;
-  let pointIndex = 0;
-  for (const group of groups) {
-    const seed = group.recordSegment?.id ?? group.segments[0]?.id ??
-      `${group.fromLatLon.join(',')}:${group.toLatLon.join(',')}`;
-    const variation = 0.9 + (stableHash(seed) % 21) / 100;
-    const freeFlowSpeedMps = 10 + (stableHash(`${seed}:speed`) % 51) / 10;
-    const noTrafficSeconds = Math.max(1, Math.round(group.lengthM / freeFlowSpeedMps));
-    const travelTimeSeconds = Math.max(1, Math.round(noTrafficSeconds * rushFactor * variation));
-    totalLengthMeters += group.lengthM;
-    noTrafficTravelTimeSeconds += noTrafficSeconds;
-    totalTravelTimeSeconds += travelTimeSeconds;
-    points.push({ latitude: group.toLatLon[0], longitude: group.toLatLon[1] });
-    pointIndex += 1;
-    progress.push(pointIndex % 2 === 0
-      ? { pointIndex, travelTimeInSeconds: totalTravelTimeSeconds }
-      : { pointIndex, distanceInMeters: totalLengthMeters });
-  }
+  const legResponses = legs.map((leg) => {
+    const variation = 0.9 + (stableHash(leg.label) % 21) / 100;
+    const freeFlowSpeedMps = 10 + (stableHash(`${leg.label}:speed`) % 51) / 10;
+    const lengthInMeters = Math.round(leg.expectedLengthM * (0.95 + (stableHash(`${leg.label}:length`) % 11) / 100));
+    const noTrafficTravelTimeInSeconds = Math.max(1, Math.round(lengthInMeters / freeFlowSpeedMps));
+    const travelTimeInSeconds = Math.max(1, Math.round(noTrafficTravelTimeInSeconds * rushFactor * variation));
+    return {
+      summary: {
+        lengthInMeters,
+        travelTimeInSeconds,
+        noTrafficTravelTimeInSeconds,
+        trafficDelayInSeconds: travelTimeInSeconds - noTrafficTravelTimeInSeconds,
+      },
+      points: [leg.from, leg.to],
+    };
+  });
+  const total = (key: 'lengthInMeters' | 'travelTimeInSeconds' | 'noTrafficTravelTimeInSeconds' | 'trafficDelayInSeconds') =>
+    legResponses.reduce((sum, leg) => sum + leg.summary[key], 0);
 
-  const route = parseTomTomRoute({
+  const summaries = parseTomTomLegSummaries({
     routes: [{
       summary: {
-        lengthInMeters: totalLengthMeters,
-        travelTimeInSeconds: totalTravelTimeSeconds,
-        noTrafficTravelTimeInSeconds: noTrafficTravelTimeSeconds,
+        lengthInMeters: total('lengthInMeters'),
+        travelTimeInSeconds: total('travelTimeInSeconds'),
+        noTrafficTravelTimeInSeconds: total('noTrafficTravelTimeInSeconds'),
+        trafficDelayInSeconds: total('trafficDelayInSeconds'),
       },
-      legs: [{ points }],
-      progress,
+      legs: legResponses,
     }],
   });
-  return {
-    progress: route.progress,
-    attempts: 0,
-    observedAt: observedAt.toISOString(),
-    summary: {
-      legsCount: groups.length,
-      totalLengthMeters: route.lengthMeters,
-      totalTravelTimeSeconds: route.travelTimeSeconds,
-      noTrafficTravelTimeSeconds: route.noTrafficTravelTimeSeconds,
-    },
-  };
+  return { legs: summaries, attempts: 0, observedAt: observedAt.toISOString() };
 }

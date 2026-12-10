@@ -310,19 +310,3 @@ export function groupChainSegments(segments: Segment[], links: ChainLink[] = [])
   });
   return groups;
 }
-
-export function routeGeometryForGroups(
-  groups: RouteLegGroup[],
-  geometryForSegment: (segment: Segment) => Pt[],
-): Pt[] {
-  const points: Pt[] = [];
-  for (const group of groups) {
-    const geometry = group.segments.length
-      ? group.segments.flatMap(geometryForSegment)
-      : group.geometry;
-    for (const point of geometry) {
-      if (!points.length || distance(points[points.length - 1]!, point) >= 0.1) points.push(point);
-    }
-  }
-  return points;
-}

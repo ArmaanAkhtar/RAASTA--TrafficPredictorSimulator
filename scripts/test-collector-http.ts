@@ -1,6 +1,14 @@
 import { fetchJson } from '../collector/http';
 import { fetchTomTomRoute } from '../collector/providers/tomtom';
-import type { RouteLegGroup } from '../collector/chains';
+import {
+  executeRouteJob,
+  RouteRequestError,
+  type FallbackState,
+  type RequestMode,
+  type RouteLeg,
+  type RouteResult,
+} from '../collector/legs';
+import type { Segment } from '../src/lib/types';
 
 let failures = 0;
 function report(name: string, passed: boolean): void {
@@ -172,6 +180,34 @@ async function run(): Promise<void> {
       console.warn = originalWarn;
     }
 
+    const point = (latitude: number, longitude: number) => ({ latitude, longitude });
+    const segment = (id: string, lengthM: number) => ({ id, roadName: 'Test Road', lengthM }) as Segment;
+    const testLegs: RouteLeg[] = [
+      {
+        segment: segment('seg-1', 500), label: 'seg-1', from: point(24.86, 67), to: point(24.86, 67.005),
+        expectedLengthM: 500, supportingPoints: [point(24.86, 67), point(24.86, 67.0025), point(24.86, 67.005)],
+      },
+      {
+        segment: null, label: 'short', from: point(24.86, 67.005), to: point(24.86, 67.006),
+        expectedLengthM: 100, supportingPoints: [point(24.86, 67.005), point(24.86, 67.006)],
+      },
+      {
+        segment: segment('seg-2', 600), label: 'seg-2', from: point(24.86, 67.006), to: point(24.86, 67.012),
+        expectedLengthM: 600, supportingPoints: [point(24.86, 67.006), point(24.86, 67.009), point(24.86, 67.012)],
+      },
+    ];
+    const legResponse = (count: number) => JSON.stringify({
+      routes: [{
+        summary: { lengthInMeters: 1200, travelTimeInSeconds: 120, noTrafficTravelTimeInSeconds: 90 },
+        legs: Array.from({ length: count }, () => ({
+          summary: {
+            lengthInMeters: 400, travelTimeInSeconds: 40, noTrafficTravelTimeInSeconds: 30,
+            trafficDelayInSeconds: 10, apiKey: 'test-key-not-logged',
+          },
+        })),
+      }],
+    });
+
     let tomtomUrl: URL | null = null;
     let tomtomBody: unknown;
     let tomtomResponseLog = '';
@@ -182,50 +218,117 @@ async function run(): Promise<void> {
     globalThis.fetch = async (input, init) => {
       tomtomUrl = new URL(input instanceof Request ? input.url : input.toString());
       tomtomBody = JSON.parse(String(init?.body)) as unknown;
-      return new Response(JSON.stringify({
-        routes: [{
-          summary: { lengthInMeters: 100, travelTimeInSeconds: 20, noTrafficTravelTimeInSeconds: 15 },
-          legs: [{
-            points: [
-              { latitude: 24.86, longitude: 67 },
-              { latitude: 24.861, longitude: 67.001 },
-            ],
-          }],
-          progress: [{ pointIndex: 1, travelTimeInSeconds: 20, apiKey: 'test-key-not-logged' }],
-        }],
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(legResponse(3), { status: 200, headers: { 'content-type': 'application/json' } });
     };
-    const group: RouteLegGroup = {
-      segments: [],
-      recordSegment: null,
-      fromLatLon: [24.86, 67],
-      toLatLon: [24.861, 67.001],
-      lengthM: 100,
-      geometry: [],
-    };
+    let perLegResult: RouteResult | null = null;
     try {
-      await fetchTomTomRoute([group], [
-        { latitude: 24.86, longitude: 67 },
-        { latitude: 24.861, longitude: 67.001 },
-      ], 'test-key-not-logged', () => true, false, true);
+      perLegResult = await fetchTomTomRoute(testLegs, 'per-leg', 'test-key-not-logged', () => true, { verbose: true });
     } finally {
       console.log = originalLog;
     }
-    const bodyKeys = typeof tomtomBody === 'object' && tomtomBody !== null
-      ? Object.keys(tomtomBody)
-      : [];
+    const requestedUrl = tomtomUrl as URL | null;
+    const body = tomtomBody as { legs?: Array<{ supportingPoints?: Array<{ latitude: number; longitude: number }> }> };
+    const pathLocations = decodeURIComponent(requestedUrl?.pathname.split('/')[4] ?? '').split(':');
     report(
-      'TomTom request keeps minDeviationDistance in URL and sends only supportingPoints in JSON body',
-      tomtomUrl?.searchParams.get('minDeviationDistance') === '0' &&
-        JSON.stringify(bodyKeys) === '["supportingPoints"]',
+      'Per-leg request puts every segment boundary in the URL and keeps the required parameters',
+      JSON.stringify(pathLocations) === JSON.stringify(['24.86,67', '24.86,67.005', '24.86,67.006', '24.86,67.012']) &&
+        requestedUrl?.searchParams.get('traffic') === 'true' &&
+        requestedUrl.searchParams.get('computeTravelTimeFor') === 'all' &&
+        requestedUrl.searchParams.get('routeType') === 'fastest' &&
+        requestedUrl.searchParams.get('travelMode') === 'car' &&
+        requestedUrl.searchParams.get('minDeviationDistance') === '0' &&
+        !requestedUrl.searchParams.has('extendedRouteRepresentation'),
     );
     report(
-      'Verbose TomTom output includes route structure and redacts keys',
-      tomtomResponseLog.includes('routeKeys=') &&
-        tomtomResponseLog.includes('progressEntries=1') &&
-        tomtomResponseLog.includes('routePoints=2') &&
-        tomtomResponseLog.includes('firstProgressEntries=') &&
-        !tomtomResponseLog.includes('test-key-not-logged'),
+      'Per-leg body has one legs[] entry per leg with that leg\'s own supporting points and no top-level supportingPoints',
+      JSON.stringify(Object.keys(body ?? {})) === '["legs"]' &&
+        body.legs?.length === 3 &&
+        body.legs.every((leg, index) => JSON.stringify(leg) === JSON.stringify({ supportingPoints: testLegs[index]!.supportingPoints })),
+    );
+    report(
+      'Per-leg response returns one summary per leg',
+      perLegResult?.legs.length === 3 && perLegResult.legs[0]?.trafficDelaySeconds === 10 &&
+        perLegResult.legs[0].noTrafficTravelTimeSeconds === 30,
+    );
+    report(
+      'Verbose TomTom output includes leg structure and redacts keys',
+      tomtomResponseLog.includes('routeKeys=') && tomtomResponseLog.includes('legs=3') &&
+        tomtomResponseLog.includes('firstLegSummaries=') && !tomtomResponseLog.includes('test-key-not-logged'),
+    );
+
+    globalThis.fetch = async (input, init) => {
+      tomtomUrl = new URL(input instanceof Request ? input.url : input.toString());
+      tomtomBody = JSON.parse(String(init?.body)) as unknown;
+      return new Response(legResponse(1), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    await fetchTomTomRoute([testLegs[2]!], 'per-segment', 'test-key-not-logged', () => true);
+    const segmentUrl = tomtomUrl as URL | null;
+    report(
+      'Per-segment request routes one segment with top-level supportingPoints',
+      decodeURIComponent(segmentUrl?.pathname.split('/')[4] ?? '') === '24.86,67.006:24.86,67.012' &&
+        JSON.stringify(tomtomBody) === JSON.stringify({ supportingPoints: testLegs[2]!.supportingPoints }),
+    );
+
+    globalThis.fetch = async () => new Response(legResponse(1), { status: 200, headers: { 'content-type': 'application/json' } });
+    let legCountError = '';
+    try {
+      await fetchTomTomRoute(testLegs, 'per-leg', 'test-key-not-logged', () => true);
+    } catch (error) {
+      legCountError = error instanceof Error ? error.message : '';
+    }
+    report('A TomTom leg count different from the requested legs fails the request', legCountError.includes('1 leg(s) for 3 requested leg(s)'));
+
+    globalThis.fetch = async () => new Response('{"detailedError":{"code":"BAD_INPUT"}}', { status: 400, statusText: 'Bad Request' });
+    let rejectedStatus: number | null = null;
+    try {
+      await fetchTomTomRoute(testLegs, 'per-leg', 'test-key-not-logged', () => true);
+    } catch (error) {
+      rejectedStatus = error instanceof RouteRequestError ? error.status : null;
+    }
+    report('A TomTom HTTP 400 surfaces its status for the fallback', rejectedStatus === 400);
+
+    const calls: Array<{ mode: RequestMode; labels: string }> = [];
+    const fallbackFetch = async (legs: RouteLeg[], mode: RequestMode): Promise<RouteResult> => {
+      calls.push({ mode, labels: legs.map((leg) => leg.label).join(',') });
+      if (mode === 'per-leg') throw new RouteRequestError('HTTP status: 400', 400);
+      return { legs: legs.map(() => ({ travelTimeSeconds: 50, noTrafficTravelTimeSeconds: 40, trafficDelaySeconds: 10, lengthMeters: 500 })), attempts: 1, observedAt: 'now' };
+    };
+    const state: FallbackState = { perLegRejected: null };
+    const job = { chainIndex: 0, label: 'chain 1', mode: 'per-leg' as const, legs: testLegs };
+    const firstOutcome = await executeRouteJob(job, fallbackFetch, state);
+    const secondOutcome = await executeRouteJob({ ...job, label: 'chain 2' }, fallbackFetch, state);
+    report(
+      'HTTP 400 on a per-leg request falls back to one request per observable segment',
+      JSON.stringify(calls.slice(0, 3)) === JSON.stringify([
+        { mode: 'per-leg', labels: 'seg-1,short,seg-2' },
+        { mode: 'per-segment', labels: 'seg-1' },
+        { mode: 'per-segment', labels: 'seg-2' },
+      ]) && firstOutcome.results.length === 2 && firstOutcome.errors.length === 0 &&
+        firstOutcome.perLegRejection === 'HTTP status: 400' && state.perLegRejected !== null,
+    );
+    report(
+      'After a per-leg rejection, later jobs go straight to per-segment requests',
+      calls.length === 5 && calls.slice(3).every((call) => call.mode === 'per-segment') &&
+        secondOutcome.results.length === 2 && secondOutcome.perLegRejection === undefined,
+    );
+
+    const otherFailureCalls: RequestMode[] = [];
+    const otherFailure = await executeRouteJob(job, async (_legs, mode) => {
+      otherFailureCalls.push(mode);
+      throw new RouteRequestError('HTTP status: 403', 403);
+    }, { perLegRejected: null });
+    report(
+      'Non-400 per-leg failures are reported without falling back',
+      JSON.stringify(otherFailureCalls) === '["per-leg"]' && otherFailure.errors.length === 1 &&
+        otherFailure.errors[0]?.startsWith('chain 1: ') === true,
+    );
+
+    const budgetOutcome = await executeRouteJob({ ...job, mode: 'per-segment' }, async () => {
+      throw new RouteRequestError('TomTom request budget exhausted.', null, true);
+    }, { perLegRejected: null });
+    report(
+      'Segments skipped for lack of request budget are not counted as failures',
+      budgetOutcome.errors.length === 0 && JSON.stringify(budgetOutcome.budgetSkipped) === '["seg-1","seg-2"]',
     );
   } finally {
     globalThis.fetch = originalFetch;
