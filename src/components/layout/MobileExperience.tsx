@@ -13,6 +13,7 @@ import DemoButton from '@/components/ui/DemoButton';
 import IntroOverlay from '@/components/ui/IntroOverlay';
 import SearchBar from '@/components/ui/SearchBar';
 import SidePanel from '@/components/ui/SidePanel';
+import TeamLink from '@/components/ui/TeamLink';
 import TimePicker, { formatTime } from '@/components/ui/TimePicker';
 import TimeChip from './TimeChip';
 import TripPanel from '@/components/ui/TripPanel';
@@ -194,6 +195,7 @@ export default function MobileExperience() {
                 Cameras
               </button>
             </div>
+            <TeamLink className="mt-3 pb-2 text-center" />
           </div>
         )}
 

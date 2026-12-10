@@ -10,6 +10,7 @@ import HintChip from '@/components/ui/HintChip';
 import IntroOverlay from '@/components/ui/IntroOverlay';
 import SearchBar from '@/components/ui/SearchBar';
 import SidePanel from '@/components/ui/SidePanel';
+import TeamLink from '@/components/ui/TeamLink';
 import TimePicker from '@/components/ui/TimePicker';
 import TripPlanner from '@/components/ui/TripPlanner';
 import TripPanel from '@/components/ui/TripPanel';
@@ -179,6 +180,7 @@ function DesktopLayoutB() {
             </div>
             <div className="hidden md:block md:w-[360px]">
               <FilterBar />
+              <TeamLink className="mt-2 px-1" />
             </div>
           </div>
         </div>
