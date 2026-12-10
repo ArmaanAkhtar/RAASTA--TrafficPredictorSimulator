@@ -11,6 +11,8 @@ Checked on 2026-12-10 around 20:35 Karachi time (evening peak): **do not use Tom
 
 The scheduled GitHub Actions trigger is therefore commented out; the workflow only runs via **Run workflow**. The TomTom code stays as a pluggable provider (`collector/providers/`) so another provider with live Karachi traffic can replace it.
 
+Ground-truth travel times now come from GPS trips recorded by the team instead: see [`docs/TRIP_LOGGING.md`](../docs/TRIP_LOGGING.md).
+
 ## Set up Supabase
 
 1. Create a Supabase project and open **SQL Editor**.
